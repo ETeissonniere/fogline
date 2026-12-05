@@ -1,5 +1,6 @@
-//! UC8179 driver for the 7.5" 800x480 black-and-white panel, following the
-//! EP75_800x480 sequences in bb_epaper, which the TRMNL firmware uses for this kit.
+//! UC8179 driver for the 7.5" 800x480 black-and-white panel. Init, refresh and sleep
+//! follow bb_epaper's EP75_800x480 sequences, and like the TRMNL firmware for this kit
+//! only the new-data plane (0x13) is written.
 
 use esp_idf_svc::hal::{
     delay::FreeRtos,
@@ -35,10 +36,7 @@ impl Panel<'_> {
         self.command(0x15, &[0x00])?;
         self.command(0x50, &[0x29, 0x07])?; // VCOM and data interval
         self.command(0x60, &[0x22])?; // TCON
-                                      // The old-data plane gets the inverse so every pixel is driven.
-        let inverse: Vec<u8> = pixels.iter().map(|b| !b).collect();
-        self.command(0x10, &inverse)?;
-        self.command(0x13, pixels)?;
+        self.command(0x13, pixels)?; // new data
         self.command(0x12, &[0x00])?; // display refresh
         self.wait()?;
         self.command(0x02, &[0x00])?; // power off

@@ -5,8 +5,8 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::America::Los_Angeles;
 use std::f32::consts::TAU;
 
-pub const WIDTH: usize = 800;
-pub const HEIGHT: usize = 480;
+const WIDTH: usize = 800;
+const HEIGHT: usize = 480;
 
 struct Canvas {
     pixels: Vec<u8>,

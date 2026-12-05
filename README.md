@@ -4,7 +4,8 @@
 
 ![Rainy afternoon with overlapping plans and active event meters at Oracle Park and Chase Center](docs/rainy-afternoon.png)
 
-Mostly slop. This is a TRMNL friendly dashboard for our e-ink display at home.
+Mostly slop. This is the dashboard for our e-ink display at home, running
+natively on the ESP32 that drives it.
 
 ## Device firmware
 
@@ -26,6 +27,10 @@ set -x FOGLINE_WIFI_PASSWORD '…'
 set -x FOGLINE_ICS 'webcal://…'   # optional
 cargo run --release               # builds, flashes over USB and opens the monitor
 ```
+
+The USB serial port disappears while the board deep-sleeps, so the monitor
+disconnects after each update. To flash a sleeping board, hold BOOT while
+pressing RESET to enter download mode first.
 
 `cargo run -- sample out.bmp` at the repository root renders the
 same dashboard to a BMP from fictional data, and `preview` renders live feeds.
