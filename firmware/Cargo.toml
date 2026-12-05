@@ -1,0 +1,25 @@
+[package]
+name = "fogline-firmware"
+version = "0.4.0"
+edition = "2021"
+
+[[bin]]
+name = "fogline-firmware"
+harness = false
+
+[dependencies]
+chrono = "0.4"
+esp-idf-svc = "0.54"
+fogline = { path = ".." }
+log = "0.4"
+serde_json = "1"
+
+[build-dependencies]
+embuild = "0.33"
+
+[profile.release]
+opt-level = "s"
+
+[profile.dev]
+debug = true
+opt-level = "z"

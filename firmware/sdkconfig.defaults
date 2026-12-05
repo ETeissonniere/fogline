@@ -1,0 +1,11 @@
+# The XIAO ESP32-S3 Plus has 16 MB flash and 8 MB octal PSRAM; 8 MB covers the partition table.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# Calendar parsing and glyph rasterizing run on the main task.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536
+# GPIO44 (UART0 RX) is the panel's chip select, so logs go over USB.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
