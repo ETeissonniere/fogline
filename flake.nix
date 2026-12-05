@@ -11,7 +11,5 @@
       ] (system: {
         default = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { };
       });
-
-      nixosModules.default = import ./nix/module.nix;
     };
 }
