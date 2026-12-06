@@ -794,7 +794,6 @@ pub fn render(edition: &Edition, volts: Option<f32>, sample: bool) -> Vec<u8> {
     let volts = battery(volts);
     let mut c = Canvas::new();
     let local = now.with_timezone(&Los_Angeles);
-    let fetched = edition.fetched.with_timezone(&Los_Angeles);
     let day = local.date_naive();
     c.text("Dogpatch", 23, 4, 40., true, 203);
     c.text(&local.format("%A").to_string(), 259, 15, 25., false, 259);
@@ -836,7 +835,7 @@ pub fn render(edition: &Edition, volts: Option<f32>, sample: bool) -> Vec<u8> {
         &format!(
             "{}Updated {}",
             if sample { "Sample   ·   " } else { "" },
-            fetched.format("%-I:%M %p PT")
+            local.format("%-I:%M %p PT")
         ),
         25,
         458,
@@ -844,7 +843,7 @@ pub fn render(edition: &Edition, volts: Option<f32>, sample: bool) -> Vec<u8> {
         false,
         470,
     );
-    if let Some(w) = forecast.filter(|w| w.fetched != edition.fetched) {
+    if let Some(w) = forecast.filter(|w| w.fetched != now) {
         let stamp = w.fetched.with_timezone(&Los_Angeles).format("%-I:%M %p");
         c.text(&format!("Weather as of {stamp}"), 285, 458, 16., false, 290);
     }
