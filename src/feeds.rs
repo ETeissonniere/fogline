@@ -52,7 +52,7 @@ fn hour(time: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(&s, "%I:%M%P").ok()
 }
 
-pub fn parse_schedule(body: &str) -> Result<Schedule, String> {
+pub(crate) fn parse_schedule(body: &str) -> Result<Schedule, String> {
     let doc = Html::parse_document(body);
     let select = |s| Selector::parse(s).unwrap();
     let row_sel = select("tr");
@@ -139,7 +139,7 @@ pub struct Weather {
 }
 
 impl Weather {
-    pub fn usable_at(&self, now: DateTime<Utc>) -> bool {
+    pub(crate) fn usable_at(&self, now: DateTime<Utc>) -> bool {
         let age = now - self.fetched;
         (chrono::Duration::zero()..=chrono::Duration::hours(3)).contains(&age)
             && self.fetched.with_timezone(&Los_Angeles).date_naive()

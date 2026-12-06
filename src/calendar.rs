@@ -38,7 +38,7 @@ pub type CalendarResult<T> = Result<T, &'static str>;
 const UNKNOWN_ZONE: &str = "unsupported calendar time zone";
 
 /// `input` is `None` when no calendar is configured.
-pub fn agenda(input: Option<CalendarResult<String>>, now: DateTime<Utc>) -> Agenda {
+pub(crate) fn agenda(input: Option<CalendarResult<String>>, now: DateTime<Utc>) -> Agenda {
     let Some(input) = input else {
         return Agenda::NotConfigured;
     };
