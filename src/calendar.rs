@@ -4,12 +4,7 @@ use icalendar::{
     rrule, Calendar, CalendarDateTime, Component, DatePerhapsTime, Event, EventStatus, Property,
     UnvalidatedRRule,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    env, fs,
-    io::Write,
-    process::{Command, Stdio},
-};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub enum Agenda {
@@ -39,20 +34,13 @@ pub struct Plan {
     pub all_day: bool,
 }
 
-type CalendarResult<T> = Result<T, &'static str>;
+pub type CalendarResult<T> = Result<T, &'static str>;
 const UNKNOWN_ZONE: &str = "unsupported calendar time zone";
 
-pub fn refresh(now: DateTime<Utc>) -> Agenda {
-    let input = match env::var("FOGLINE_ICS") {
-        Ok(source) if source.starts_with("https://") || source.starts_with("webcal://") => {
-            fetch_url(&source)
-        }
-        Ok(path) => fs::read_to_string(path).map_err(|_| "could not read configured calendar"),
-        Err(env::VarError::NotPresent) => match fs::read_to_string("calendar.ics") {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Agenda::NotConfigured,
-            other => other.map_err(|_| "could not read calendar.ics"),
-        },
-        Err(_) => Err("invalid calendar source"),
+/// `input` is `None` when no calendar is configured.
+pub(crate) fn agenda(input: Option<CalendarResult<String>>, now: DateTime<Utc>) -> Agenda {
+    let Some(input) = input else {
+        return Agenda::NotConfigured;
     };
     match input.and_then(|body| parse_calendar(&body, now)) {
         Ok(plans) => {
@@ -77,48 +65,22 @@ pub fn refresh(now: DateTime<Utc>) -> Agenda {
     }
 }
 
-fn fetch_url(source: &str) -> CalendarResult<String> {
-    // curl's config comes from stdin so the subscription token never appears in argv.
+/// The HTTPS form of a `https://` or `webcal://` subscription link, if it is one
+/// without control characters, quotes or backslashes.
+pub fn subscription_url(source: &str) -> Option<String> {
     if source
         .chars()
         .any(|c| c.is_control() || matches!(c, '"' | '\\'))
     {
-        return Err("invalid subscription URL");
+        return None;
     }
-    let url = source
-        .strip_prefix("webcal://")
-        .map(|s| format!("https://{s}"));
-    let mut child = Command::new("curl")
-        .args([
-            "-q",
-            "-fsSL",
-            "--max-time",
-            "12",
-            "--max-filesize",
-            "16777216",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "-K",
-            "-",
-        ])
-        .env_remove("FOGLINE_ICS")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "could not launch curl")?;
-    let mut input = child.stdin.take().ok_or("missing curl input")?;
-    let written = writeln!(input, "url = \"{}\"", url.as_deref().unwrap_or(source));
-    drop(input);
-    let output = child
-        .wait_with_output()
-        .map_err(|_| "subscription fetch failed")?;
-    if written.is_err() || !output.status.success() {
-        return Err("subscription fetch failed");
+    if source.starts_with("https://") {
+        Some(source.to_owned())
+    } else {
+        source
+            .strip_prefix("webcal://")
+            .map(|s| format!("https://{s}"))
     }
-    String::from_utf8(output.stdout).map_err(|_| "calendar is not UTF-8")
 }
 
 fn midnight(day: NaiveDate) -> CalendarResult<DateTime<Utc>> {
@@ -269,7 +231,9 @@ pub(crate) fn parse_calendar(body: &str, now: DateTime<Utc>) -> CalendarResult<C
         return Err("expected a complete iCalendar file");
     }
     let calendar: Calendar = body
+        // The parser searches for CRLF before LF, so LF-only input makes every line scan the rest of the file.
         .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
         .parse()
         .map_err(|_| "could not parse calendar")?;
     let today = now.with_timezone(&Los_Angeles).date_naive();

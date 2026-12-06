@@ -135,31 +135,28 @@ impl Canvas {
         }
         lines
     }
-
-    fn bmp(&self) -> Vec<u8> {
-        let mut b = b"BM".to_vec();
-        for n in [48062u32, 0, 62, 40, 800, 480] {
-            b.extend(n.to_le_bytes())
-        }
-        b.extend(1u16.to_le_bytes());
-        b.extend(1u16.to_le_bytes());
-        for n in [0u32, 48000, 0, 0, 2, 2] {
-            b.extend(n.to_le_bytes())
-        }
-        b.extend([0, 0, 0, 0, 255, 255, 255, 0]);
-        for row in self.pixels.chunks_exact(WIDTH / 8).rev() {
-            b.extend(row)
-        }
-        b
-    }
 }
 
-pub fn battery(value: Option<&str>) -> Option<f32> {
-    value?
-        .trim()
-        .parse()
-        .ok()
-        .filter(|v| (2.5..=4.4).contains(v))
+/// Wraps rendered rows in a 1-bit BMP.
+pub fn bmp(pixels: &[u8]) -> Vec<u8> {
+    let mut b = b"BM".to_vec();
+    for n in [48062u32, 0, 62, 40, 800, 480] {
+        b.extend(n.to_le_bytes())
+    }
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    for n in [0u32, 48000, 0, 0, 2, 2] {
+        b.extend(n.to_le_bytes())
+    }
+    b.extend([0, 0, 0, 0, 255, 255, 255, 0]);
+    for row in pixels.chunks_exact(WIDTH / 8).rev() {
+        b.extend(row)
+    }
+    b
+}
+
+fn battery(volts: Option<f32>) -> Option<f32> {
+    volts.filter(|v| (2.5..=4.4).contains(v))
 }
 fn parking(schedule: Option<&Schedule>, day: NaiveDate, time: NaiveTime) -> Vec<String> {
     let Some(schedule) = schedule.filter(|s| s.first <= day && day <= s.last) else {
@@ -791,10 +788,12 @@ fn weather(c: &mut Canvas, w: Option<&Weather>, local: chrono::NaiveDateTime) {
     );
 }
 
-pub fn render(edition: &Edition, now: DateTime<Utc>, volts: Option<f32>, sample: bool) -> Vec<u8> {
+/// Renders the dashboard as 1-bit rows, top row first, most significant bit leftmost, 1 = white.
+pub fn render(edition: &Edition, volts: Option<f32>, sample: bool) -> Vec<u8> {
+    let now = edition.fetched;
+    let volts = battery(volts);
     let mut c = Canvas::new();
     let local = now.with_timezone(&Los_Angeles);
-    let fetched = edition.fetched.with_timezone(&Los_Angeles);
     let day = local.date_naive();
     c.text("Dogpatch", 23, 4, 40., true, 203);
     c.text(&local.format("%A").to_string(), 259, 15, 25., false, 259);
@@ -836,7 +835,7 @@ pub fn render(edition: &Edition, now: DateTime<Utc>, volts: Option<f32>, sample:
         &format!(
             "{}Updated {}",
             if sample { "Sample   ·   " } else { "" },
-            fetched.format("%-I:%M %p PT")
+            local.format("%-I:%M %p PT")
         ),
         25,
         458,
@@ -844,12 +843,12 @@ pub fn render(edition: &Edition, now: DateTime<Utc>, volts: Option<f32>, sample:
         false,
         470,
     );
-    if let Some(w) = forecast.filter(|w| w.fetched != edition.fetched) {
+    if let Some(w) = forecast.filter(|w| w.fetched != now) {
         let stamp = w.fetched.with_timezone(&Los_Angeles).format("%-I:%M %p");
         c.text(&format!("Weather as of {stamp}"), 285, 458, 16., false, 290);
     }
     c.text("SFMTA   /   Open-Meteo", 601, 458, 16., false, 182);
-    c.bmp()
+    c.pixels
 }
 
 #[cfg(test)]
@@ -913,9 +912,9 @@ mod tests {
     }
     #[test]
     fn missing_and_implausible_battery_values_stay_unknown() {
-        for v in [None, Some("0"), Some("NaN"), Some("3900"), Some("5.2")] {
+        for v in [None, Some(0.), Some(f32::NAN), Some(3900.), Some(5.2)] {
             assert_eq!(battery(v), None)
         }
-        assert_eq!(battery(Some("3.91")), Some(3.91));
+        assert_eq!(battery(Some(3.91)), Some(3.91));
     }
 }

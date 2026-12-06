@@ -1,23 +1,11 @@
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use chrono_tz::America::Los_Angeles;
 use scraper::{ElementRef, Html, Selector};
-use serde::Deserialize;
-use std::process::Command;
+use serde::{Deserialize, Serialize};
 
-pub const PARKING: &str =
+const PARKING: &str =
     "https://www.sfmta.com/notices/current-special-event-parking-regulations-schedule";
 const WEATHER: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
-
-fn fetch(url: &str) -> Result<String, String> {
-    let output = Command::new("curl")
-        .args(["-fsSL", "--max-time", "12", "--proto", "=https", url])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    String::from_utf8(output.stdout).map_err(|e| e.to_string())
-}
 
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -64,7 +52,7 @@ fn hour(time: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(&s, "%I:%M%P").ok()
 }
 
-pub fn parse_schedule(body: &str) -> Result<Schedule, String> {
+pub(crate) fn parse_schedule(body: &str) -> Result<Schedule, String> {
     let doc = Html::parse_document(body);
     let select = |s| Selector::parse(s).unwrap();
     let row_sel = select("tr");
@@ -128,14 +116,14 @@ pub fn parse_schedule(body: &str) -> Result<Schedule, String> {
     })
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Hour {
     pub time: NaiveDateTime,
     pub temp: f64,
     pub rain: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Weather {
     pub fetched: DateTime<Utc>,
     pub code: Option<u8>,
@@ -151,7 +139,7 @@ pub struct Weather {
 }
 
 impl Weather {
-    pub fn usable_at(&self, now: DateTime<Utc>) -> bool {
+    pub(crate) fn usable_at(&self, now: DateTime<Utc>) -> bool {
         let age = now - self.fetched;
         (chrono::Duration::zero()..=chrono::Duration::hours(3)).contains(&age)
             && self.fetched.with_timezone(&Los_Angeles).date_naive()
@@ -237,35 +225,23 @@ pub struct Edition {
     pub schedule: Option<Schedule>,
     pub weather: Option<Weather>,
 }
-impl Edition {
-    pub fn replace_with(&mut self, mut next: Edition) {
-        if next.weather.is_none() {
-            next.weather = self.weather.take().filter(|w| w.usable_at(next.fetched));
-        }
-        *self = next;
-    }
-}
-
-pub fn refresh() -> Edition {
+/// `fetch` returns the body of an HTTPS URL; `calendar` is `None` when no calendar is configured.
+pub fn refresh(
+    fetched: DateTime<Utc>,
+    calendar: Option<crate::calendar::CalendarResult<String>>,
+    fetch: impl Fn(&str) -> Result<String, String>,
+) -> Edition {
     fn known<T>(name: &str, result: Result<T, String>) -> Option<T> {
         result.map_err(|e| eprintln!("{name}: {e}")).ok()
     }
-    let fetched = Utc::now();
-    let calendar = std::thread::spawn(move || crate::calendar::refresh(fetched));
-    let weather = std::thread::spawn(move || {
-        known(
+    Edition {
+        calendar: crate::calendar::agenda(calendar, fetched),
+        fetched,
+        schedule: known("SFMTA", fetch(PARKING).and_then(|s| parse_schedule(&s))),
+        weather: known(
             "Open-Meteo",
             fetch(WEATHER).and_then(|s| parse_weather(&s, fetched)),
-        )
-    });
-    let schedule = known("SFMTA", fetch(PARKING).and_then(|s| parse_schedule(&s)));
-    Edition {
-        calendar: calendar
-            .join()
-            .unwrap_or(crate::calendar::Agenda::Unavailable),
-        fetched,
-        schedule,
-        weather: weather.join().unwrap_or_default(),
+        ),
     }
 }
 
@@ -274,24 +250,11 @@ mod tests {
     use chrono::Duration;
 
     #[test]
-    fn repeated_outages_preserve_the_original_timestamp_until_expiry() {
-        let mut edition = crate::sample("sample");
-        let original = edition.fetched;
-        for minutes in [15, 45, 180, 181] {
-            let mut next = crate::sample("sample");
-            next.fetched = original + Duration::minutes(minutes);
-            next.weather = None;
-            edition.replace_with(next);
-            assert_eq!(
-                edition.weather.as_ref().map(|w| w.fetched),
-                (minutes <= 180).then_some(original)
-            );
+    fn a_saved_forecast_covers_outages_for_three_hours() {
+        let w = crate::sample("sample").weather.unwrap();
+        for (minutes, usable) in [(15, true), (45, true), (180, true), (181, false)] {
+            assert_eq!(w.usable_at(w.fetched + Duration::minutes(minutes)), usable);
         }
-        let mut recovery = crate::sample("sample");
-        recovery.fetched = original + Duration::hours(4);
-        recovery.weather.as_mut().unwrap().fetched = recovery.fetched;
-        edition.replace_with(recovery);
-        assert_eq!(edition.weather.unwrap().fetched, edition.fetched);
     }
 
     #[test]
@@ -300,5 +263,13 @@ mod tests {
         w.fetched = "2026-11-14T07:55:00Z".parse().unwrap();
         assert!(w.usable_at(w.fetched + Duration::minutes(4)));
         assert!(!w.usable_at(w.fetched + Duration::minutes(5)));
+    }
+
+    #[test]
+    fn saved_weather_round_trips() {
+        let w = crate::sample("sample").weather.unwrap();
+        let back: super::Weather =
+            serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
+        assert_eq!((back.fetched, back.hours.len()), (w.fetched, w.hours.len()));
     }
 }
