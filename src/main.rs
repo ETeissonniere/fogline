@@ -6,63 +6,43 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn curl() -> Command {
-    let mut c = Command::new("curl");
-    c.args([
-        "-q",
-        "-fsSL",
-        "--max-time",
-        "12",
-        "--max-filesize",
-        "16777216",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-    ]);
-    c
-}
-
+/// Fetches an HTTPS URL. curl reads the URL from stdin so a calendar token never appears in argv.
 fn fetch(url: &str) -> Result<String, String> {
-    let output = curl().arg(url).output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
+    let mut child = Command::new("curl")
+        .args([
+            "-q",
+            "-fsSL",
+            "--max-time",
+            "12",
+            "--max-filesize",
+            "16777216",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "-K",
+            "-",
+        ])
+        .env_remove("FOGLINE_ICS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut input = child.stdin.take().ok_or("missing curl input")?;
+    let written = writeln!(input, "url = \"{url}\"");
+    drop(input);
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if written.is_err() || !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
 
-fn fetch_subscription(url: &str) -> calendar::CalendarResult<String> {
-    // curl's config comes from stdin so the subscription token never appears in argv.
-    if url
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '"' | '\\'))
-    {
-        return Err("invalid subscription URL");
-    }
-    let mut child = curl()
-        .args(["-K", "-"])
-        .env_remove("FOGLINE_ICS")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "could not launch curl")?;
-    let mut input = child.stdin.take().ok_or("missing curl input")?;
-    let written = writeln!(input, "url = \"{url}\"");
-    drop(input);
-    let output = child
-        .wait_with_output()
-        .map_err(|_| "subscription fetch failed")?;
-    if written.is_err() || !output.status.success() {
-        return Err("subscription fetch failed");
-    }
-    String::from_utf8(output.stdout).map_err(|_| "calendar is not UTF-8")
-}
-
 fn calendar_input() -> Option<calendar::CalendarResult<String>> {
     Some(match env::var("FOGLINE_ICS") {
         Ok(source) => match calendar::subscription_url(&source) {
-            Some(url) => fetch_subscription(&url),
+            Some(url) => fetch(&url).map_err(|_| "subscription fetch failed"),
             None => fs::read_to_string(source).map_err(|_| "could not read configured calendar"),
         },
         Err(env::VarError::NotPresent) => match fs::read_to_string("calendar.ics") {
@@ -81,15 +61,10 @@ fn main() -> std::io::Result<()> {
             let data = if sample_mode {
                 sample(mode)
             } else {
-                let now = Utc::now();
-                feeds::refresh(now, calendar::agenda(calendar_input(), now), &fetch)
+                feeds::refresh(Utc::now(), calendar_input(), fetch)
             };
-            let pixels = display::render(
-                &data,
-                data.fetched,
-                if sample_mode { Some(3.86) } else { None },
-                sample_mode,
-            );
+            let volts = if sample_mode { Some(3.86) } else { None };
+            let pixels = display::render(&data, volts, sample_mode);
             let path = args.next().unwrap_or_else(|| "dogpatch.bmp".into());
             fs::write(path, display::bmp(&pixels))
         }

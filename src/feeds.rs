@@ -3,7 +3,7 @@ use chrono_tz::America::Los_Angeles;
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
-pub const PARKING: &str =
+const PARKING: &str =
     "https://www.sfmta.com/notices/current-special-event-parking-regulations-schedule";
 const WEATHER: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
 
@@ -225,24 +225,17 @@ pub struct Edition {
     pub schedule: Option<Schedule>,
     pub weather: Option<Weather>,
 }
-impl Edition {
-    /// Covers a failed forecast fetch with the last good one while it is still usable.
-    pub fn fall_back_to(&mut self, last_good: Option<Weather>) {
-        if self.weather.is_none() {
-            self.weather = last_good.filter(|w| w.usable_at(self.fetched));
-        }
-    }
-}
-
-/// Fetches an HTTPS URL and returns its body.
-pub type Fetch<'a> = &'a dyn Fn(&str) -> Result<String, String>;
-
-pub fn refresh(fetched: DateTime<Utc>, calendar: crate::calendar::Agenda, fetch: Fetch) -> Edition {
+/// `fetch` returns the body of an HTTPS URL; `calendar` is `None` when no calendar is configured.
+pub fn refresh(
+    fetched: DateTime<Utc>,
+    calendar: Option<crate::calendar::CalendarResult<String>>,
+    fetch: impl Fn(&str) -> Result<String, String>,
+) -> Edition {
     fn known<T>(name: &str, result: Result<T, String>) -> Option<T> {
         result.map_err(|e| eprintln!("{name}: {e}")).ok()
     }
     Edition {
-        calendar,
+        calendar: crate::calendar::agenda(calendar, fetched),
         fetched,
         schedule: known("SFMTA", fetch(PARKING).and_then(|s| parse_schedule(&s))),
         weather: known(
@@ -257,25 +250,11 @@ mod tests {
     use chrono::Duration;
 
     #[test]
-    fn repeated_outages_preserve_the_original_timestamp_until_expiry() {
-        let mut last_good = crate::sample("sample").weather;
-        let original = last_good.as_ref().unwrap().fetched;
-        for minutes in [15, 45, 180, 181] {
-            let mut next = crate::sample("sample");
-            next.fetched = original + Duration::minutes(minutes);
-            next.weather = None;
-            next.fall_back_to(last_good.take());
-            assert_eq!(
-                next.weather.as_ref().map(|w| w.fetched),
-                (minutes <= 180).then_some(original)
-            );
-            last_good = next.weather;
+    fn a_saved_forecast_covers_outages_for_three_hours() {
+        let w = crate::sample("sample").weather.unwrap();
+        for (minutes, usable) in [(15, true), (45, true), (180, true), (181, false)] {
+            assert_eq!(w.usable_at(w.fetched + Duration::minutes(minutes)), usable);
         }
-        let mut recovery = crate::sample("sample");
-        recovery.fetched = original + Duration::hours(4);
-        recovery.weather.as_mut().unwrap().fetched = recovery.fetched;
-        recovery.fall_back_to(crate::sample("sample").weather);
-        assert_eq!(recovery.weather.unwrap().fetched, recovery.fetched);
     }
 
     #[test]

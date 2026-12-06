@@ -65,8 +65,15 @@ pub fn agenda(input: Option<CalendarResult<String>>, now: DateTime<Utc>) -> Agen
     }
 }
 
-/// The HTTPS form of a `https://` or `webcal://` subscription link.
+/// The HTTPS form of a `https://` or `webcal://` subscription link, if it is one
+/// without control characters, quotes or backslashes.
 pub fn subscription_url(source: &str) -> Option<String> {
+    if source
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+    {
+        return None;
+    }
     if source.starts_with("https://") {
         Some(source.to_owned())
     } else {

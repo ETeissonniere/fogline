@@ -4,6 +4,7 @@ use chrono::{DateTime, Datelike, Utc};
 use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
     hal::{
+        adc::ADC1,
         adc::{
             attenuation::DB_12,
             oneshot::{
@@ -12,7 +13,8 @@ use esp_idf_svc::{
             },
         },
         delay::FreeRtos,
-        gpio::{PinDriver, Pull},
+        gpio::{Gpio1, Gpio6, PinDriver, Pull},
+        modem::Modem,
         peripherals::Peripherals,
         spi::{config::Config as SpiConfig, SpiDeviceDriver, SpiDriverConfig},
         units::FromValueType,
@@ -48,32 +50,74 @@ fn main() {
 
 fn update() -> Result<()> {
     let p = Peripherals::take()?;
-    let sysloop = EspSystemEventLoop::take()?;
     let nvs_partition = EspDefaultNvsPartition::take()?;
-    let volts = {
-        let mut enable = PinDriver::output(p.pins.gpio6)?;
-        enable.set_high()?;
-        FreeRtos::delay_ms(10);
-        let adc = AdcDriver::new(p.adc1)?;
-        let config = AdcChannelConfig {
-            attenuation: DB_12,
-            calibration: Calibration::Curve,
-            ..Default::default()
-        };
-        let mut channel = AdcChannelDriver::new(&adc, p.pins.gpio1, &config)?;
-        let mut millivolts = 0u32;
-        for _ in 0..8 {
-            millivolts += u32::from(adc.read(&mut channel)?);
-        }
-        enable.set_low()?;
-        // The kit measures the cell through a 1:2 divider.
-        Some(millivolts as f32 / 8. * 2. / 1000.)
-    };
+    let volts = battery_volts(p.adc1, p.pins.gpio1, p.pins.gpio6)
+        .map_err(|e| log::warn!("Battery reading failed: {e}"))
+        .ok();
 
-    let mut wifi = BlockingWifi::wrap(
-        EspWifi::new(p.modem, sysloop.clone(), Some(nvs_partition.clone()))?,
-        sysloop,
-    )?;
+    let wifi = connect_wifi(p.modem, nvs_partition.clone())?;
+    let now = synced_clock()?;
+    let calendar = ICS.map(|source| {
+        let url = calendar::subscription_url(source).ok_or("invalid subscription URL")?;
+        fetch(&url).map_err(|e| {
+            log::warn!("Shared calendar fetch: {e}");
+            "subscription fetch failed"
+        })
+    });
+    let mut edition = feeds::refresh(now, calendar, fetch);
+    drop(wifi);
+
+    match EspNvs::new(nvs_partition, "fogline", true) {
+        Ok(nvs) => match &edition.weather {
+            Some(w) => save_weather(&nvs, w),
+            None => edition.weather = load_weather(&nvs).filter(|w| w.usable_at(now)),
+        },
+        Err(e) => log::warn!("Weather cache unavailable: {e}"),
+    }
+
+    let pixels = display::render(&edition, volts, false);
+    epd::Panel {
+        spi: SpiDeviceDriver::new_single(
+            p.spi2,
+            p.pins.gpio7,
+            p.pins.gpio9,
+            None::<esp_idf_svc::hal::gpio::AnyIOPin>,
+            Some(p.pins.gpio44),
+            &SpiDriverConfig::new(),
+            &SpiConfig::new().baudrate(8.MHz().into()),
+        )?,
+        dc: PinDriver::output(p.pins.gpio10)?,
+        rst: PinDriver::output(p.pins.gpio38)?,
+        busy: PinDriver::input(p.pins.gpio4, Pull::Floating)?,
+    }
+    .show(&pixels)
+}
+
+fn battery_volts(adc: ADC1<'_>, sense: Gpio1<'_>, gate: Gpio6<'_>) -> Result<f32> {
+    let mut enable = PinDriver::output(gate)?;
+    enable.set_high()?;
+    FreeRtos::delay_ms(10);
+    let adc = AdcDriver::new(adc)?;
+    let config = AdcChannelConfig {
+        attenuation: DB_12,
+        calibration: Calibration::Curve,
+        ..Default::default()
+    };
+    let mut channel = AdcChannelDriver::new(&adc, sense, &config)?;
+    let mut millivolts = 0u32;
+    for _ in 0..8 {
+        millivolts += u32::from(adc.read(&mut channel)?);
+    }
+    // The kit measures the cell through a 1:2 divider; dropping `enable` releases the gate.
+    Ok(millivolts as f32 / 8. * 2. / 1000.)
+}
+
+fn connect_wifi(
+    modem: Modem<'static>,
+    nvs: EspDefaultNvsPartition,
+) -> Result<BlockingWifi<EspWifi<'static>>> {
+    let sysloop = EspSystemEventLoop::take()?;
+    let mut wifi = BlockingWifi::wrap(EspWifi::new(modem, sysloop.clone(), Some(nvs))?, sysloop)?;
     wifi.set_configuration(&WifiConfig::Client(ClientConfiguration {
         ssid: SSID.try_into().map_err(|_| "Wi-Fi SSID is too long")?,
         password: PASSWORD
@@ -84,41 +128,7 @@ fn update() -> Result<()> {
     wifi.start()?;
     wifi.connect()?;
     wifi.wait_netif_up()?;
-    let now = synced_clock()?;
-
-    let calendar_input = ICS.map(|source| {
-        let url = calendar::subscription_url(source).ok_or("invalid subscription URL")?;
-        fetch(&url).map_err(|e| {
-            log::warn!("Shared calendar fetch: {e}");
-            "subscription fetch failed"
-        })
-    });
-    let mut edition = feeds::refresh(now, calendar::agenda(calendar_input, now), &fetch);
-    wifi.stop()?;
-
-    let nvs = EspNvs::new(nvs_partition, "fogline", true)?;
-    edition.fall_back_to(load_weather(&nvs));
-    if let Some(w) = edition.weather.as_ref().filter(|w| w.fetched == now) {
-        nvs.set_blob("weather", &serde_json::to_vec(w)?)?;
-    }
-
-    let pixels = display::render(&edition, now, display::battery(volts), false);
-    let spi = SpiDeviceDriver::new_single(
-        p.spi2,
-        p.pins.gpio7,
-        p.pins.gpio9,
-        None::<esp_idf_svc::hal::gpio::AnyIOPin>,
-        Some(p.pins.gpio44),
-        &SpiDriverConfig::new(),
-        &SpiConfig::new().baudrate(8.MHz().into()),
-    )?;
-    epd::Panel {
-        spi,
-        dc: PinDriver::output(p.pins.gpio10)?,
-        rst: PinDriver::output(p.pins.gpio38)?,
-        busy: PinDriver::input(p.pins.gpio4, Pull::Floating)?,
-    }
-    .show(&pixels)
+    Ok(wifi)
 }
 
 fn synced_clock() -> Result<DateTime<Utc>> {
@@ -143,18 +153,30 @@ fn load_weather(nvs: &EspNvs<NvsDefault>) -> Option<feeds::Weather> {
     serde_json::from_slice(bytes).ok()
 }
 
-/// Fetches an HTTPS URL, following HTTPS-only redirects.
+fn save_weather(nvs: &EspNvs<NvsDefault>, weather: &feeds::Weather) {
+    let saved = serde_json::to_vec(weather)
+        .map_err(|e| e.to_string())
+        .and_then(|json| nvs.set_blob("weather", &json).map_err(|e| e.to_string()));
+    if let Err(e) = saved {
+        log::warn!("Could not save the forecast: {e}");
+    }
+}
+
+/// Fetches an HTTPS URL within one overall deadline, following HTTPS-only redirects.
 fn fetch(url: &str) -> std::result::Result<String, String> {
     let deadline = Instant::now() + FETCH_TIMEOUT;
     let mut url = url.to_owned();
     for _ in 0..5 {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("fetch timed out")?;
         if !url.starts_with("https://") {
             return Err("refusing a non-HTTPS URL".into());
         }
         let mut conn = EspHttpConnection::new(&HttpConfig {
             buffer_size: Some(4096),
             buffer_size_tx: Some(4096),
-            timeout: Some(FETCH_TIMEOUT),
+            timeout: Some(remaining),
             follow_redirects_policy: FollowRedirectsPolicy::FollowNone,
             crt_bundle_attach: Some(esp_idf_svc::sys::esp_crt_bundle_attach),
             ..Default::default()
@@ -165,15 +187,19 @@ fn fetch(url: &str) -> std::result::Result<String, String> {
         conn.initiate_response().map_err(|e| e.to_string())?;
         let status = conn.status();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            url = conn
-                .header("Location")
-                .ok_or("redirect without Location")?
-                .to_owned();
+            let location = conn.header("Location").ok_or("redirect without Location")?;
+            url = if location.starts_with('/') {
+                let host_end = url[8..].find('/').map_or(url.len(), |i| i + 8);
+                format!("{}{location}", &url[..host_end])
+            } else {
+                location.to_owned()
+            };
             continue;
         }
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
         }
+        let expected: Option<usize> = conn.header("Content-Length").and_then(|v| v.parse().ok());
         let mut body = Vec::new();
         let mut chunk = [0; 4096];
         loop {
@@ -188,6 +214,9 @@ fn fetch(url: &str) -> std::result::Result<String, String> {
             if Instant::now() > deadline {
                 return Err("fetch timed out".into());
             }
+        }
+        if expected.is_some_and(|len| len != body.len()) {
+            return Err("response ended early".into());
         }
         return String::from_utf8(body).map_err(|e| e.to_string());
     }

@@ -155,7 +155,7 @@ pub fn bmp(pixels: &[u8]) -> Vec<u8> {
     b
 }
 
-pub fn battery(volts: Option<f32>) -> Option<f32> {
+fn battery(volts: Option<f32>) -> Option<f32> {
     volts.filter(|v| (2.5..=4.4).contains(v))
 }
 fn parking(schedule: Option<&Schedule>, day: NaiveDate, time: NaiveTime) -> Vec<String> {
@@ -789,7 +789,9 @@ fn weather(c: &mut Canvas, w: Option<&Weather>, local: chrono::NaiveDateTime) {
 }
 
 /// Renders the dashboard as 1-bit rows, top row first, most significant bit leftmost, 1 = white.
-pub fn render(edition: &Edition, now: DateTime<Utc>, volts: Option<f32>, sample: bool) -> Vec<u8> {
+pub fn render(edition: &Edition, volts: Option<f32>, sample: bool) -> Vec<u8> {
+    let now = edition.fetched;
+    let volts = battery(volts);
     let mut c = Canvas::new();
     let local = now.with_timezone(&Los_Angeles);
     let fetched = edition.fetched.with_timezone(&Los_Angeles);
