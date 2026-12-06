@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const POLL: Duration = Duration::from_secs(900);
+const SNTP_TIMEOUT: Duration = Duration::from_secs(20);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_BODY: usize = 4 << 20;
 const SSID: &str = env!("FOGLINE_WIFI_SSID");
@@ -131,18 +132,32 @@ fn connect_wifi(
     Ok(wifi)
 }
 
+/// Syncs the clock, falling back to the time the RTC kept through deep sleep. After a
+/// cold boot the clock starts in 1970, so the update fails until a sync succeeds.
 fn synced_clock() -> Result<DateTime<Utc>> {
     let sntp = EspSntp::new_default()?;
     let start = Instant::now();
-    while sntp.get_sync_status() != SyncStatus::Completed {
-        if start.elapsed() > Duration::from_secs(20) {
-            return Err("clock did not sync".into());
+    // Reading a completed status resets it, so it is read once per poll.
+    let synced = loop {
+        if sntp.get_sync_status() == SyncStatus::Completed {
+            break true;
+        }
+        if start.elapsed() > SNTP_TIMEOUT {
+            break false;
         }
         FreeRtos::delay_ms(100);
-    }
+    };
     let now = Utc::now();
     if now.year() < 2026 {
-        return Err("clock synced to an implausible time".into());
+        return Err(if synced {
+            "clock synced to an implausible time"
+        } else {
+            "clock did not sync"
+        }
+        .into());
+    }
+    if !synced {
+        log::warn!("Clock did not sync; using the time kept through deep sleep");
     }
     Ok(now)
 }
@@ -207,10 +222,10 @@ fn fetch(url: &str) -> std::result::Result<String, String> {
             if n == 0 {
                 break;
             }
-            body.extend_from_slice(&chunk[..n]);
-            if body.len() > MAX_BODY {
+            if body.len() + n > MAX_BODY {
                 return Err("response too large".into());
             }
+            body.extend_from_slice(&chunk[..n]);
             if Instant::now() > deadline {
                 return Err("fetch timed out".into());
             }
