@@ -3,9 +3,9 @@ use chrono_tz::America::Los_Angeles;
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
-const PARKING: &str =
+pub const PARKING_URL: &str =
     "https://www.sfmta.com/notices/current-special-event-parking-regulations-schedule";
-const WEATHER: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
+pub const WEATHER_URL: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
 
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -237,10 +237,10 @@ pub fn refresh(
     Edition {
         calendar: crate::calendar::agenda(calendar, fetched),
         fetched,
-        schedule: known("SFMTA", fetch(PARKING).and_then(|s| parse_schedule(&s))),
+        schedule: known("SFMTA", fetch(PARKING_URL).and_then(|s| parse_schedule(&s))),
         weather: known(
             "Open-Meteo",
-            fetch(WEATHER).and_then(|s| parse_weather(&s, fetched)),
+            fetch(WEATHER_URL).and_then(|s| parse_weather(&s, fetched)),
         ),
     }
 }
