@@ -70,7 +70,7 @@ fn update() -> Result<()> {
     match EspNvs::new(nvs_partition, "fogline", true) {
         Ok(nvs) => match &edition.weather {
             Some(w) => save_weather(&nvs, w),
-            None => edition.weather = load_weather(&nvs).filter(|w| w.usable_at(now)),
+            None => edition.weather = load_weather(&nvs),
         },
         Err(e) => log::warn!("Weather cache unavailable: {e}"),
     }
