@@ -231,7 +231,9 @@ pub(crate) fn parse_calendar(body: &str, now: DateTime<Utc>) -> CalendarResult<C
         return Err("expected a complete iCalendar file");
     }
     let calendar: Calendar = body
+        // The parser searches for CRLF before LF, so LF-only input makes every line scan the rest of the file.
         .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
         .parse()
         .map_err(|_| "could not parse calendar")?;
     let today = now.with_timezone(&Los_Angeles).date_naive();
