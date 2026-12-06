@@ -107,11 +107,8 @@ impl Panel<'_> {
             }
         }
         self.command(0x13, pixels)?; // new data
-        let start = Instant::now();
         self.command(0x12, &[0x00])?; // display refresh
-        self.wait()?;
-        log::info!("Panel refresh took {} ms", start.elapsed().as_millis());
-        Ok(())
+        self.wait()
     }
 
     fn sleep(&mut self) -> Result<()> {
