@@ -11,7 +11,9 @@ natively on the ESP32 that drives it.
 
 The display is a Seeed TRMNL 7.5" DIY kit (XIAO ESP32-S3 Plus). `firmware/`
 wakes every 15 minutes, fetches the calendar, Open-Meteo and SFMTA feeds over
-Wi-Fi, draws the dashboard, fully refreshes the panel and deep-sleeps.
+Wi-Fi, draws the dashboard, refreshes the panel and deep-sleeps. Seven updates
+in a row use a quick single-flash refresh; a full refresh that clears ghosting
+follows them, and follows any reset.
 The last good forecast is kept in flash to cover outages of up to 3 hours.
 
 Wi-Fi credentials and the calendar link are compiled in, so rebuild to change
