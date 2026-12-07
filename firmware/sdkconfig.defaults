@@ -1,8 +1,14 @@
-# The XIAO ESP32-S3 Plus has 16 MB flash and 8 MB octal PSRAM; 8 MB covers the partition table.
+# The XIAO ESP32-S3 Plus has 16 MB QIO flash (PY25Q128HA) and 8 MB octal PSRAM; 8 MB covers the partition table.
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_MEMTEST=n
 CONFIG_SPIRAM_USE_MALLOC=y
 # Calendar parsing makes many small allocations that would otherwise exhaust internal RAM
 # and starve the Wi-Fi driver, so heap allocations go to PSRAM unless a driver asks for internal RAM.
@@ -11,6 +17,10 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # lwIP retries a lost time reply only after 15 s; more servers let it move on to the next one.
 CONFIG_LWIP_SNTP_MAX_SERVERS=4
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+# Avoid the 1-2 s DHCP ARP check and the 0-5 s random SNTP startup delay on every wake.
+CONFIG_LWIP_DHCP_DOES_NOT_CHECK_OFFERED_IP=y
+CONFIG_LWIP_SNTP_STARTUP_DELAY=n
 # Calendar parsing and glyph rasterizing run on the main task.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536
 # GPIO44 (UART0 RX) is the panel's chip select, so logs go over USB.

@@ -3,11 +3,10 @@ use chrono_tz::America::Los_Angeles;
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
-const PARKING: &str =
+pub const PARKING_URL: &str =
     "https://www.sfmta.com/notices/current-special-event-parking-regulations-schedule";
-const WEATHER: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
+pub const WEATHER_URL: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
 
-#[derive(Clone, Debug)]
 pub struct Event {
     pub day: NaiveDate,
     pub venue: String,
@@ -24,7 +23,6 @@ impl Event {
     }
 }
 
-#[derive(Clone)]
 pub struct Schedule {
     pub first: NaiveDate,
     pub last: NaiveDate,
@@ -116,14 +114,14 @@ pub(crate) fn parse_schedule(body: &str) -> Result<Schedule, String> {
     })
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Hour {
     pub time: NaiveDateTime,
     pub temp: f64,
     pub rain: f64,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Weather {
     pub fetched: DateTime<Utc>,
     pub code: Option<u8>,
@@ -237,10 +235,10 @@ pub fn refresh(
     Edition {
         calendar: crate::calendar::agenda(calendar, fetched),
         fetched,
-        schedule: known("SFMTA", fetch(PARKING).and_then(|s| parse_schedule(&s))),
+        schedule: known("SFMTA", fetch(PARKING_URL).and_then(|s| parse_schedule(&s))),
         weather: known(
             "Open-Meteo",
-            fetch(WEATHER).and_then(|s| parse_weather(&s, fetched)),
+            fetch(WEATHER_URL).and_then(|s| parse_weather(&s, fetched)),
         ),
     }
 }
@@ -251,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_saved_forecast_covers_outages_for_three_hours() {
-        let w = crate::sample("sample").weather.unwrap();
+        let w = crate::busy_day().weather.unwrap();
         for (minutes, usable) in [(15, true), (45, true), (180, true), (181, false)] {
             assert_eq!(w.usable_at(w.fetched + Duration::minutes(minutes)), usable);
         }
@@ -259,7 +257,7 @@ mod tests {
 
     #[test]
     fn cached_daily_values_expire_at_pacific_midnight() {
-        let mut w = crate::sample("sample").weather.unwrap();
+        let mut w = crate::busy_day().weather.unwrap();
         w.fetched = "2026-11-14T07:55:00Z".parse().unwrap();
         assert!(w.usable_at(w.fetched + Duration::minutes(4)));
         assert!(!w.usable_at(w.fetched + Duration::minutes(5)));
@@ -267,7 +265,7 @@ mod tests {
 
     #[test]
     fn saved_weather_round_trips() {
-        let w = crate::sample("sample").weather.unwrap();
+        let w = crate::busy_day().weather.unwrap();
         let back: super::Weather =
             serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
         assert_eq!((back.fetched, back.hours.len()), (w.fetched, w.hours.len()));

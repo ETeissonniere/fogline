@@ -25,16 +25,21 @@ use esp_idf_svc::{
     },
     nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault},
     sntp::{EspSntp, SyncStatus},
-    wifi::{BlockingWifi, ClientConfiguration, Configuration as WifiConfig, EspWifi},
+    wifi::{BlockingWifi, ClientConfiguration, Configuration as WifiConfig, EspWifi, ScanMethod},
 };
 use fogline::{calendar, display, feeds};
-use std::time::{Duration, Instant};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Fetched = std::result::Result<String, String>;
 
 const POLL: Duration = Duration::from_secs(900);
 const SNTP_TIMEOUT: Duration = Duration::from_secs(20);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(12);
+const FETCH_STACK_BYTES: usize = 12 * 1024;
 const MAX_BODY: usize = 4 << 20;
 const SSID: &str = env!("FOGLINE_WIFI_SSID");
 const PASSWORD: &str = env!("FOGLINE_WIFI_PASSWORD");
@@ -57,16 +62,19 @@ fn update() -> Result<()> {
         .ok();
 
     let wifi = connect_wifi(p.modem, nvs_partition.clone())?;
-    let now = synced_clock()?;
-    let calendar = ICS.map(|source| {
-        let url = calendar::subscription_url(source).ok_or("invalid subscription URL")?;
-        fetch(&url).map_err(|e| {
-            log::warn!("Shared calendar fetch: {e}");
-            "subscription fetch failed"
-        })
-    });
-    let mut edition = feeds::refresh(now, calendar, fetch);
+    // The clock syncs in the background while the feeds download.
+    let sntp = EspSntp::new_default()?;
+    let (calendar, feed_bodies) = fetch_feeds();
+    let now = synced_clock(&sntp)?;
+    drop(sntp);
     drop(wifi);
+
+    let mut edition = feeds::refresh(now, calendar, |url| {
+        feed_bodies
+            .iter()
+            .find(|(fetched, _)| *fetched == url)
+            .map_or_else(|| Err("feed not fetched".into()), |(_, body)| body.clone())
+    });
 
     match EspNvs::new(nvs_partition, "fogline", true) {
         Ok(nvs) => match &edition.weather {
@@ -76,7 +84,7 @@ fn update() -> Result<()> {
         Err(e) => log::warn!("Weather cache unavailable: {e}"),
     }
 
-    let pixels = display::render(&edition, volts, false);
+    let pixels = display::render(&edition, volts);
     epd::Panel {
         spi: SpiDeviceDriver::new_single(
             p.spi2,
@@ -124,6 +132,8 @@ fn connect_wifi(
         password: PASSWORD
             .try_into()
             .map_err(|_| "Wi-Fi password is too long")?,
+        // Join the first access point found instead of scanning every channel for the strongest.
+        scan_method: ScanMethod::FastScan,
         ..Default::default()
     }))?;
     wifi.start()?;
@@ -132,10 +142,42 @@ fn connect_wifi(
     Ok(wifi)
 }
 
+/// Downloads the calendar on this task and the other feeds on their own threads, so the
+/// slow TLS handshakes overlap.
+fn fetch_feeds() -> (
+    Option<calendar::CalendarResult<String>>,
+    [(&'static str, Fetched); 2],
+) {
+    thread::scope(|scope| {
+        let workers = [feeds::PARKING_URL, feeds::WEATHER_URL].map(|url| {
+            let worker = thread::Builder::new()
+                .stack_size(FETCH_STACK_BYTES)
+                .spawn_scoped(scope, move || fetch(url));
+            (url, worker)
+        });
+        let calendar = ICS.map(|source| {
+            let url = calendar::subscription_url(source).ok_or("invalid subscription URL")?;
+            fetch(&url).map_err(|e| {
+                log::warn!("Shared calendar fetch: {e}");
+                "subscription fetch failed"
+            })
+        });
+        let bodies = workers.map(|(url, worker)| {
+            let body = match worker {
+                Ok(worker) => worker
+                    .join()
+                    .unwrap_or_else(|_| Err("fetch panicked".into())),
+                Err(e) => Err(format!("fetch thread: {e}")),
+            };
+            (url, body)
+        });
+        (calendar, bodies)
+    })
+}
+
 /// Syncs the clock, falling back to the time the RTC kept through deep sleep. After a
 /// cold boot the clock starts in 1970, so the update fails until a sync succeeds.
-fn synced_clock() -> Result<DateTime<Utc>> {
-    let sntp = EspSntp::new_default()?;
+fn synced_clock(sntp: &EspSntp) -> Result<DateTime<Utc>> {
     let start = Instant::now();
     // Reading a completed status resets it, so it is read once per poll.
     let synced = loop {
@@ -178,9 +220,11 @@ fn save_weather(nvs: &EspNvs<NvsDefault>, weather: &feeds::Weather) {
 }
 
 /// Fetches an HTTPS URL within one overall deadline, following HTTPS-only redirects.
-fn fetch(url: &str) -> std::result::Result<String, String> {
+fn fetch(url: &str) -> Fetched {
     let deadline = Instant::now() + FETCH_TIMEOUT;
     let mut url = url.to_owned();
+    // Heap-allocate the read buffer so it lives in PSRAM instead of internal thread stacks.
+    let mut chunk = vec![0u8; 8192];
     for _ in 0..5 {
         let remaining = deadline
             .checked_duration_since(Instant::now())
@@ -189,8 +233,8 @@ fn fetch(url: &str) -> std::result::Result<String, String> {
             return Err("refusing a non-HTTPS URL".into());
         }
         let mut conn = EspHttpConnection::new(&HttpConfig {
-            buffer_size: Some(4096),
-            buffer_size_tx: Some(4096),
+            buffer_size: Some(8192),
+            buffer_size_tx: Some(2048),
             timeout: Some(remaining),
             follow_redirects_policy: FollowRedirectsPolicy::FollowNone,
             crt_bundle_attach: Some(esp_idf_svc::sys::esp_crt_bundle_attach),
@@ -215,8 +259,10 @@ fn fetch(url: &str) -> std::result::Result<String, String> {
             return Err(format!("HTTP {status}"));
         }
         let expected: Option<usize> = conn.header("Content-Length").and_then(|v| v.parse().ok());
-        let mut body = Vec::new();
-        let mut chunk = [0; 4096];
+        if expected.is_some_and(|len| len > MAX_BODY) {
+            return Err("response too large".into());
+        }
+        let mut body = Vec::with_capacity(expected.unwrap_or(0));
         loop {
             let n = conn.read(&mut chunk).map_err(|e| e.to_string())?;
             if n == 0 {

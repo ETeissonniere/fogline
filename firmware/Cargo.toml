@@ -15,3 +15,15 @@ embuild = "0.33"
 
 [profile.release]
 opt-level = "s"
+
+# Keep size optimization for std/ESP-IDF glue; optimize the hot parsing and glyph crates for speed.
+[profile.release.package]
+fogline = { opt-level = 3 }
+icalendar = { opt-level = 3 }
+nom = { opt-level = 3 }
+rrule = { opt-level = 3 }
+html5ever = { opt-level = 3 }
+scraper = { opt-level = 3 }
+ab_glyph = { opt-level = 3 }
+ab_glyph_rasterizer = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }

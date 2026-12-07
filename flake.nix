@@ -13,10 +13,6 @@
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forSystems (pkgs: {
-        default = pkgs.callPackage ./nix/package.nix { };
-      });
-
       # Firmware tooling; the Xtensa Rust toolchain itself comes from `espup install`.
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
