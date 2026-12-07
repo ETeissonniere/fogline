@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_saved_forecast_covers_outages_for_three_hours() {
-        let w = crate::sample("sample").weather.unwrap();
+        let w = crate::busy_day().weather.unwrap();
         for (minutes, usable) in [(15, true), (45, true), (180, true), (181, false)] {
             assert_eq!(w.usable_at(w.fetched + Duration::minutes(minutes)), usable);
         }
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn cached_daily_values_expire_at_pacific_midnight() {
-        let mut w = crate::sample("sample").weather.unwrap();
+        let mut w = crate::busy_day().weather.unwrap();
         w.fetched = "2026-11-14T07:55:00Z".parse().unwrap();
         assert!(w.usable_at(w.fetched + Duration::minutes(4)));
         assert!(!w.usable_at(w.fetched + Duration::minutes(5)));
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn saved_weather_round_trips() {
-        let w = crate::sample("sample").weather.unwrap();
+        let w = crate::busy_day().weather.unwrap();
         let back: super::Weather =
             serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
         assert_eq!((back.fetched, back.hours.len()), (w.fetched, w.hours.len()));

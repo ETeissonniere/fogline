@@ -1,5 +1,3 @@
 /target/
-/*.bmp
-/calendar.ics
 /*.env
 .DS_Store

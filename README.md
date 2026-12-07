@@ -34,5 +34,4 @@ The USB serial port disappears while the board deep-sleeps, so the monitor
 disconnects after each update. To flash a sleeping board, hold BOOT while
 pressing RESET to enter download mode first.
 
-`cargo run -- sample out.bmp` at the repository root renders the
-same dashboard to a BMP from fictional data, and `preview` renders live feeds.
+`cargo test` at the repository root runs the feed, calendar and layout tests.

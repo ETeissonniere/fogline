@@ -84,7 +84,7 @@ fn update() -> Result<()> {
         Err(e) => log::warn!("Weather cache unavailable: {e}"),
     }
 
-    let pixels = display::render(&edition, volts, false);
+    let pixels = display::render(&edition, volts);
     epd::Panel {
         spi: SpiDeviceDriver::new_single(
             p.spi2,
