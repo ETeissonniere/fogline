@@ -28,8 +28,9 @@ fn busy_day() -> feeds::Edition {
     };
     let later_chase = Event {
         day: next,
+        venue: "Chase Center".into(),
         start: "18:00".parse().unwrap(),
-        ..chase.clone()
+        end: "22:00".parse().unwrap(),
     };
     let plans = calendar::parse_calendar(include_str!("../examples/busy-day.ics"), now)
         .expect("invalid built-in sample calendar");

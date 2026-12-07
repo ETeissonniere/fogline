@@ -7,7 +7,6 @@ pub const PARKING_URL: &str =
     "https://www.sfmta.com/notices/current-special-event-parking-regulations-schedule";
 pub const WEATHER_URL: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
 
-#[derive(Clone, Debug)]
 pub struct Event {
     pub day: NaiveDate,
     pub venue: String,
@@ -24,7 +23,6 @@ impl Event {
     }
 }
 
-#[derive(Clone)]
 pub struct Schedule {
     pub first: NaiveDate,
     pub last: NaiveDate,
@@ -116,14 +114,14 @@ pub(crate) fn parse_schedule(body: &str) -> Result<Schedule, String> {
     })
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Hour {
     pub time: NaiveDateTime,
     pub temp: f64,
     pub rain: f64,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Weather {
     pub fetched: DateTime<Utc>,
     pub code: Option<u8>,

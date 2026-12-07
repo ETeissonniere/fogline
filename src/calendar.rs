@@ -6,14 +6,13 @@ use icalendar::{
 };
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug)]
 pub enum Agenda {
     NotConfigured,
     Unavailable,
     Ready(CalendarPlans),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct CalendarPlans {
     pub events: Vec<Plan>,
     unsupported_rules: usize,
@@ -26,7 +25,6 @@ impl CalendarPlans {
     }
 }
 
-#[derive(Clone, Debug)]
 pub struct Plan {
     pub title: String,
     pub start: DateTime<Utc>,
@@ -166,7 +164,7 @@ fn recurrence_rule(
     start: &DatePerhapsTime,
     first: DateTime<rrule::Tz>,
 ) -> Option<rrule::RRule> {
-    // rrule parses an unqualified UNTIL in the server's timezone. Resolve it in
+    // rrule parses an unqualified UNTIL in the process's local timezone. Resolve it in
     // the same household timezone as a DATE or floating DTSTART before validation.
     let mut fields = Vec::new();
     for field in raw.split(';') {
