@@ -1,5 +1,8 @@
 [idf_format_args]
+bootloader = "target/bootloader.bin"
 partition_table = "partitions.csv"
 
 [flash]
+mode = "qio"
+frequency = "80MHz"
 size = "8MB"
