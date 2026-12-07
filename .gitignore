@@ -1,6 +1,4 @@
 /target/
-/result
-/result-*
 /*.bmp
 /calendar.ics
 /*.env
