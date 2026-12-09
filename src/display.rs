@@ -1,9 +1,8 @@
 use crate::calendar::{Agenda, Plan};
 use crate::feeds::{Edition, Schedule, Weather};
 use ab_glyph::{point, Font, FontRef, ScaleFont};
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::America::Los_Angeles;
-use std::f32::consts::TAU;
 
 const WIDTH: usize = 800;
 const HEIGHT: usize = 480;
@@ -181,108 +180,111 @@ fn parking(schedule: Option<&Schedule>, day: NaiveDate, time: NaiveTime) -> Vec<
     lines
 }
 
-fn clock_face(c: &mut Canvas, day: NaiveDate, now: DateTime<Utc>, agenda: &Agenda) {
-    let cx = 126;
-    let cy = 158;
-    let polar = |angle: f32, r: i32| {
-        (
-            cx + (angle.sin() * r as f32).round() as i32,
-            cy - (angle.cos() * r as f32).round() as i32,
-        )
-    };
-    let day_start = Los_Angeles
-        .from_local_datetime(&day.and_time(NaiveTime::MIN))
-        .single()
-        .unwrap()
-        .to_utc();
-    let day_end = Los_Angeles
-        .from_local_datetime(&day.succ_opt().unwrap().and_time(NaiveTime::MIN))
-        .single()
-        .unwrap()
-        .to_utc();
-    // Local clock labels stay in civil time even on daylight-saving transitions.
-    let angle = |t: DateTime<Utc>| {
-        if t >= day_end {
-            TAU
-        } else if t <= day_start {
-            0.
+const LEDGER_LEFT: i32 = 240;
+const LEDGER_RIGHT: i32 = 608;
+const FIRST_HOUR_X: f32 = 281.;
+const HOUR_STEP_X: f32 = 56.;
+
+#[derive(Debug, PartialEq, Eq)]
+struct LedgerBar {
+    start: i32,
+    end: i32,
+    overlap_end: Option<i32>,
+}
+
+fn hourly_start(local: NaiveDateTime) -> NaiveDateTime {
+    local.date().and_hms_opt(local.hour(), 0, 0).unwrap() + chrono::Duration::hours(1)
+}
+
+fn has_hourly_axis(w: &Weather, local: NaiveDateTime) -> bool {
+    let first = hourly_start(local);
+    (0..6).any(|i| {
+        let time = first + chrono::Duration::hours(i);
+        w.hours.iter().any(|h| h.time == time)
+    })
+}
+
+fn ledger_x(t: DateTime<Utc>, first_hour: DateTime<Utc>) -> i32 {
+    let hours = (t - first_hour).num_seconds() as f32 / 3600.;
+    (FIRST_HOUR_X + hours * HOUR_STEP_X).round() as i32
+}
+
+fn ledger_bars(events: &[Plan], now: DateTime<Utc>, first_hour: DateTime<Utc>) -> Vec<LedgerBar> {
+    let mut bars = Vec::new();
+    let mut booked_until: Option<DateTime<Utc>> = None;
+    for p in events.iter().filter(|p| !p.all_day && p.end > now) {
+        let start = if p.start <= now {
+            LEDGER_LEFT
         } else {
-            t.with_timezone(&Los_Angeles)
-                .time()
-                .num_seconds_from_midnight() as f32
-                / 86400.
-                * TAU
+            ledger_x(p.start, first_hour).max(LEDGER_LEFT + 3)
+        };
+        if start >= LEDGER_RIGHT {
+            continue;
         }
-    };
-    c.circle(cx, cy, 72, 2);
-    for i in 0..24 {
-        let a = TAU * (i as f32) / 24.;
-        let major = i % 6 == 0;
-        c.line(
-            polar(a, 72),
-            polar(a, if major { 81 } else { 76 }),
-            if major { 3 } else { 2 },
-        );
+        let end = ledger_x(p.end, first_hour).clamp(start + 4, LEDGER_RIGHT);
+        let overlap_end = booked_until
+            .filter(|&until| p.start < until)
+            .map(|until| ledger_x(until.min(p.end), first_hour).clamp(start + 4, end));
+        bars.push(LedgerBar {
+            start,
+            end,
+            overlap_end,
+        });
+        booked_until = Some(booked_until.map_or(p.end, |until| until.max(p.end)));
     }
-    if let Agenda::Ready(plans) = agenda {
-        let mut booked_until = day_start;
-        for p in plans
-            .events
-            .iter()
-            .filter(|p| !p.all_day && p.start < day_end && p.end.max(p.start) >= day_start)
-        {
-            let start = angle(p.start);
-            let end = angle(p.end).max(start + 0.025).min(TAU);
-            let overlap_end = angle(booked_until.min(p.end));
-            let steps = ((end - start) * 100.).ceil() as i32;
-            for k in 0..=steps {
-                let a = start + (end - start) * (k as f32 / steps.max(1) as f32);
-                c.line(polar(a, 63), polar(a, 72), 2);
-                if a < overlap_end {
-                    c.line(polar(a, 55), polar(a, 59), 2);
-                }
-            }
-            booked_until = booked_until.max(p.end);
-        }
-    }
-    c.centered("12a", cx, cy - 100, 17., false, 48);
-    c.centered("6a", cx + 95, cy - 9, 17., false, 30);
-    c.centered("noon", cx, cy + 81, 17., false, 64);
-    c.centered("6p", cx - 95, cy - 9, 17., false, 30);
-    let a = angle(now);
-    let base = polar(a, 74);
-    let tip = polar(a, 83);
-    c.line(polar(a, 52), base, 3);
-    for offset in -5..=5 {
-        let offset = offset as f32;
-        c.line(
-            (
-                base.0 + (a.cos() * offset).round() as i32,
-                base.1 + (a.sin() * offset).round() as i32,
-            ),
-            tip,
-            1,
-        );
-    }
+    bars
+}
+
+fn day_leaf(c: &mut Canvas, local: DateTime<chrono_tz::Tz>) {
+    let day = local.date_naive();
+    let cx = 125;
+    c.rect(39, 239, 182, 2);
+    c.rect(219, 29, 2, 212);
+    c.rect(34, 24, 182, 2);
+    c.rect(34, 234, 182, 2);
+    c.rect(34, 24, 2, 212);
+    c.rect(214, 24, 2, 212);
     c.centered(
-        &day.format("%b").to_string().to_uppercase(),
+        &day.format("%B").to_string().to_uppercase(),
         cx,
-        cy - 36,
+        33,
         17.,
         false,
-        80,
+        168,
     );
-    c.centered(&day.day().to_string(), cx, cy - 21, 52., true, 85);
+    c.rect(36, 58, 178, 1);
+    c.centered(&day.day().to_string(), cx, 55, 106., true, 168);
+    c.centered(&local.format("%A").to_string(), cx, 157, 21., false, 168);
+    for x in (40..210).step_by(8) {
+        c.rect(x, 188, 4, 1);
+    }
     c.centered(
-        &now.with_timezone(&Los_Angeles)
-            .format("%-I:%M %p")
-            .to_string(),
+        &local.format("%-I:%M %p").to_string(),
         cx,
-        cy + 29,
-        16.,
-        false,
-        92,
+        196,
+        34.,
+        true,
+        168,
     );
+}
+
+fn six_hour_ledger(c: &mut Canvas, agenda: &Agenda, now: DateTime<Utc>, local: NaiveDateTime) {
+    let Agenda::Ready(plans) = agenda else {
+        return;
+    };
+    let Some(first_hour) = Los_Angeles
+        .from_local_datetime(&hourly_start(local))
+        .earliest()
+        .map(|t| t.to_utc())
+    else {
+        return;
+    };
+    for bar in ledger_bars(&plans.events, now, first_hour) {
+        c.rect(bar.start, 253, bar.end - bar.start, 7);
+        if let Some(overlap_end) = bar.overlap_end {
+            c.rect(bar.start, 247, overlap_end - bar.start, 3);
+        }
+    }
 }
 
 fn time_label(p: &Plan, today: NaiveDate) -> String {
@@ -350,8 +352,10 @@ fn agenda_focus(events: &[Plan], now: DateTime<Utc>) -> Option<AgendaFocus<'_>> 
 }
 
 fn agenda(c: &mut Canvas, state: &Agenda, now: DateTime<Utc>) {
-    let day = now.with_timezone(&Los_Angeles).date_naive();
-    clock_face(c, day, now, state);
+    let local = now.with_timezone(&Los_Angeles);
+    let day = local.date_naive();
+    day_leaf(c, local);
+    c.rect(240, 24, 1, 236);
     let mut next_lines = Vec::new();
     let mut more_today = 0;
     let mut time = None;
@@ -409,12 +413,12 @@ fn agenda(c: &mut Canvas, state: &Agenda, now: DateTime<Utc>) {
             }
         }
     };
-    c.text(eyebrow, 258, 68, 17., false, 516);
+    c.text(eyebrow, 260, 28, 17., false, 250);
     if time.is_some() && matches!(state, Agenda::Ready(p) if p.is_partial()) {
-        c.text("Partial calendar", 634, 68, 17., false, 140);
+        c.text("Partial calendar", 524, 28, 17., false, 140);
     }
     if let Some(t) = time.as_deref() {
-        c.text(t, 256, 88, 38., false, 516);
+        c.text(t, 258, 51, 38., false, 516);
     }
     if quiet {
         waterfront(c);
@@ -423,7 +427,7 @@ fn agenda(c: &mut Canvas, state: &Agenda, now: DateTime<Utc>) {
     let mut size = 61.;
     let mut lines = c.title_lines(title, 510, size);
     if lines.len() > 2 || (lines.len() > 1 && next_lines.len() > 1) {
-        size = if next_lines.len() > 1 { 43. } else { 48. };
+        size = if next_lines.len() > 1 { 45. } else { 48. };
         lines = c.title_lines(title, 510, size);
     }
     let lines = if lines.len() > 2 {
@@ -434,18 +438,18 @@ fn agenda(c: &mut Canvas, state: &Agenda, now: DateTime<Utc>) {
     for (i, line) in lines.iter().enumerate() {
         c.text(
             line,
-            255,
-            (if time.is_some() { 127 } else { 93 }) + i as i32 * (size as i32 - 12),
+            257,
+            (if time.is_some() { 94 } else { 58 }) + i as i32 * (size as i32 - 12),
             size,
             true,
             516,
         );
     }
-    let row_y = if next_lines.len() == 2 { 207 } else { 232 };
+    let row_y = if next_lines.len() == 2 { 184 } else { 208 };
     for (index, line) in next_lines.iter().enumerate() {
-        let y = row_y + 25 * index as i32;
+        let y = row_y + 26 * index as i32;
         let last = index + 1 == next_lines.len() && more_today > 0;
-        let mut width = 516;
+        let mut width = 514;
         if last {
             let count = format!("+{more_today} today");
             let badge_width = c.width(&count, 18., false).ceil() as i32;
@@ -459,13 +463,13 @@ fn agenda(c: &mut Canvas, state: &Agenda, now: DateTime<Utc>) {
                 badge_width + 1,
             );
         }
-        c.text(line, 258, y, 22., false, width);
+        c.text(line, 260, y, 22., false, width);
     }
 }
 
 // A spare drawing of the industrial shoreline fills the calendar only when the day is open.
 fn waterfront(c: &mut Canvas) {
-    let baseline = 225;
+    let baseline = 216;
     c.line((260, baseline), (769, baseline), 2);
     for (x, w, h) in [
         (287, 38, 9),
@@ -657,8 +661,8 @@ fn condition_icon(c: &mut Canvas, x: i32, y: i32, condition: Condition, is_day: 
     }
 }
 
-fn hourly_chart(c: &mut Canvas, w: &Weather, local: chrono::NaiveDateTime) {
-    let first = local.date().and_hms_opt(local.hour(), 0, 0).unwrap() + chrono::Duration::hours(1);
+fn hourly_chart(c: &mut Canvas, w: &Weather, local: NaiveDateTime) {
+    let first = hourly_start(local);
     let points: Vec<_> = (0..6)
         .map(|i| {
             let time = first + chrono::Duration::hours(i);
@@ -755,7 +759,7 @@ fn weather(c: &mut Canvas, w: Option<&Weather>, local: chrono::NaiveDateTime) {
         false,
         218,
     );
-    c.rect(240, 278, 1, 101);
+    c.rect(240, 260, 1, 119);
     hourly_chart(c, w, local);
     c.rect(611, 278, 1, 101);
     sunset_icon(c, 693, 321);
@@ -770,6 +774,21 @@ fn weather(c: &mut Canvas, w: Option<&Weather>, local: chrono::NaiveDateTime) {
     );
 }
 
+fn draw_battery(c: &mut Canvas, volts: Option<f32>) {
+    let caption = volts.map_or_else(|| "—".to_string(), |v| format!("{v:.2} V"));
+    c.rect(681, 30, 27, 2);
+    c.rect(681, 41, 27, 2);
+    c.rect(681, 30, 2, 11);
+    c.rect(706, 30, 2, 11);
+    c.rect(709, 33, 2, 5);
+    if let Some(v) = volts {
+        for i in 0..[3.30, 3.60, 3.78, 4.02].iter().filter(|p| v >= **p).count() as i32 {
+            c.rect(685 + i * 5, 33, 4, 7)
+        }
+    }
+    c.text(&caption, 718, 24, 19., false, 60);
+}
+
 /// Renders the dashboard as 1-bit rows, top row first, most significant bit leftmost, 1 = white.
 pub fn render(edition: &Edition, volts: Option<f32>) -> Vec<u8> {
     let now = edition.fetched;
@@ -777,55 +796,31 @@ pub fn render(edition: &Edition, volts: Option<f32>) -> Vec<u8> {
     let mut c = Canvas::new();
     let local = now.with_timezone(&Los_Angeles);
     let day = local.date_naive();
-    c.text("Dogpatch", 23, 4, 40., true, 203);
-    c.text(&local.format("%A").to_string(), 259, 15, 25., false, 259);
-    let caption = volts.map_or_else(|| "—".to_string(), |v| format!("{v:.2} V"));
-    c.rect(681, 22, 27, 2);
-    c.rect(681, 33, 27, 2);
-    c.rect(681, 22, 2, 11);
-    c.rect(706, 22, 2, 11);
-    c.rect(709, 25, 2, 5);
-    if let Some(v) = volts {
-        for i in 0..[3.30, 3.60, 3.78, 4.02].iter().filter(|p| v >= **p).count() as i32 {
-            c.rect(685 + i * 5, 25, 4, 7)
-        }
-    }
-    c.text(&caption, 718, 15, 19., false, 60);
-    c.rect(24, 52, 752, 3);
     agenda(&mut c, &edition.calendar, now);
+    draw_battery(&mut c, volts);
     c.rect(24, 260, 752, 2);
     let forecast = edition.weather.as_ref().filter(|w| w.usable_at(now));
+    if forecast.is_some_and(|w| has_hourly_axis(w, local.naive_local())) {
+        six_hour_ledger(&mut c, &edition.calendar, now, local.naive_local());
+    }
     weather(&mut c, forecast, local.naive_local());
     c.rect(24, 395, 752, 1);
     let p = parking(edition.schedule.as_ref(), day, local.time());
-    c.rect(25, 411, 24, 2);
-    c.rect(25, 431, 24, 2);
-    c.rect(25, 411, 2, 22);
-    c.rect(47, 411, 2, 22);
-    c.centered("P", 37, 408, 23., true, 20);
-    c.text("Event meters", 61, 409, 21., true, 145);
+    c.rect(25, 425, 24, 2);
+    c.rect(25, 445, 24, 2);
+    c.rect(25, 425, 2, 22);
+    c.rect(47, 425, 2, 22);
+    c.centered("P", 37, 422, 23., true, 20);
+    c.text("Event meters", 61, 423, 21., true, 145);
+    let parking_y = if p.len() == 1 { 423 } else { 413 };
     for (i, line) in p.iter().enumerate() {
         let size = if line.starts_with("Next   ") {
             16.
         } else {
             21.
         };
-        c.text(line, 200, 402 + i as i32 * 24, size, false, 570);
+        c.text(line, 200, parking_y + i as i32 * 24, size, false, 570);
     }
-    c.rect(24, 452, 752, 1);
-    c.text(
-        &local.format("Updated %-I:%M %p PT").to_string(),
-        25,
-        458,
-        16.,
-        false,
-        470,
-    );
-    if let Some(w) = forecast.filter(|w| w.fetched != now) {
-        let stamp = w.fetched.with_timezone(&Los_Angeles).format("%-I:%M %p");
-        c.text(&format!("Weather as of {stamp}"), 285, 458, 16., false, 290);
-    }
-    c.text("SFMTA   /   Open-Meteo", 601, 458, 16., false, 182);
     c.pixels
 }
 
@@ -894,5 +889,54 @@ mod tests {
             assert_eq!(battery(v), None)
         }
         assert_eq!(battery(Some(3.91)), Some(3.91));
+    }
+    #[test]
+    fn six_hour_ledger_pins_ongoing_tracks_overlaps_and_skips_past_or_all_day() {
+        let edition = crate::busy_day();
+        let Agenda::Ready(plans) = edition.calendar else {
+            panic!("expected sample calendar");
+        };
+        let local = edition.fetched.with_timezone(&Los_Angeles).naive_local();
+        let first_hour = Los_Angeles
+            .from_local_datetime(&hourly_start(local))
+            .earliest()
+            .unwrap()
+            .to_utc();
+        let mut events = plans.events;
+        events.insert(
+            0,
+            Plan {
+                title: "Holiday".into(),
+                start: first_hour - chrono::Duration::hours(17),
+                end: first_hour + chrono::Duration::hours(7),
+                all_day: true,
+            },
+        );
+        let bars = ledger_bars(&events, edition.fetched, first_hour);
+        assert_eq!(
+            bars,
+            vec![
+                LedgerBar {
+                    start: 240,
+                    end: 281,
+                    overlap_end: None,
+                },
+                LedgerBar {
+                    start: 240,
+                    end: 253,
+                    overlap_end: Some(253),
+                },
+                LedgerBar {
+                    start: 365,
+                    end: 421,
+                    overlap_end: None,
+                },
+                LedgerBar {
+                    start: 463,
+                    end: 547,
+                    overlap_end: None,
+                },
+            ]
+        );
     }
 }
