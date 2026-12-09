@@ -163,39 +163,39 @@ fn battery(volts: Option<f32>) -> Option<f32> {
 
 fn parking(schedule: Option<&Schedule>, day: NaiveDate, time: NaiveTime) -> Vec<String> {
     let Some(schedule) = schedule.filter(|s| s.first <= day && day <= s.last) else {
-        return vec!["Meter schedule unavailable".into()];
+        return vec!["Schedule unavailable".into()];
     };
-    let today: Vec<_> = schedule.events.iter().filter(|e| e.day == day).collect();
-    let mut lines: Vec<String> = today
+    let mut lines: Vec<_> = schedule
+        .events
         .iter()
-        .filter(|e| time < e.end)
+        .filter(|e| e.day == day)
         .take(2)
         .map(|e| {
-            if time >= e.start {
-                format!("{} until {}", e.venue, e.end.format("%-I:%M %p"))
+            let status = if time < e.start {
+                "Later today"
+            } else if time < e.end {
+                "Active now"
             } else {
-                format!("{} {}", e.venue, e.window())
-            }
+                "Ended"
+            };
+            format!("{}   ·   {}   ·   {status}", e.venue, e.window())
         })
         .collect();
-    if lines.is_empty() {
-        lines.push(if today.is_empty() {
-            "No event rates today".into()
-        } else {
-            "Event rates ended for today".into()
-        });
+    let empty_today = lines.is_empty();
+    if empty_today {
+        lines.push("No special rates listed today".into());
     }
     if lines.len() == 1 {
-        if let Some(next) = schedule
+        if let Some(e) = schedule
             .events
             .iter()
-            .find(|e| e.day > day && (!today.is_empty() || day.succ_opt() == Some(e.day)))
+            .find(|e| e.day > day && (!empty_today || day.succ_opt() == Some(e.day)))
         {
             lines.push(format!(
-                "Next {} · {} {}",
-                next.day.format("%a %-d %b"),
-                next.venue,
-                next.window()
+                "Next   {}   ·   {}   ·   {}",
+                e.day.format("%a %-d %b"),
+                e.venue,
+                e.window()
             ));
         }
     }
@@ -250,7 +250,7 @@ enum QuakeSummary<'a> {
         headline: &'a Quake,
         mag_badge: String,
         notable: bool,
-        detail: String,
+        meta: String,
     },
 }
 
@@ -276,51 +276,18 @@ fn summarize_quakes<'a>(quakes: Option<&'a [Quake]>, now: DateTime<Utc>) -> Quak
         Some(q) => (q, true),
         None => (latest, false),
     };
-
-    let week: Vec<&Quake> = recent
-        .iter()
-        .copied()
-        .filter(|q| now - q.time <= Duration::days(7))
-        .collect();
-    let base = format!(
+    let meta = format!(
         "{} · {:.0} km {}",
         quake_age(headline.time, now),
         headline.distance_km,
         compass_dir(headline.bearing_deg),
     );
-    let suffix = if !std::ptr::eq(headline, latest) {
-        format!(
-            "Latest M {:.1} ({})",
-            latest.mag,
-            quake_age(latest.time, now)
-        )
-    } else if week.len() >= 2 {
-        let week_peak = week
-            .iter()
-            .copied()
-            .max_by(|a, b| a.mag.total_cmp(&b.mag).then_with(|| a.time.cmp(&b.time)))
-            .unwrap();
-        if !std::ptr::eq(week_peak, headline) && week_peak.mag > headline.mag {
-            format!("{} in 7d (peak {:.1})", week.len(), week_peak.mag)
-        } else {
-            format!("{} in 7d", week.len())
-        }
-    } else if week.len() == 1 {
-        if recent.len() > 1 {
-            format!("{} in 30d", recent.len())
-        } else {
-            "Only in 30d".into()
-        }
-    } else {
-        format!("{} in 30d", recent.len())
-    };
-
     QuakeSummary::Active {
         recent,
         headline,
         mag_badge: format!("M {:.1}", headline.mag),
         notable,
-        detail: format!("{base} · {suffix}"),
+        meta,
     }
 }
 
@@ -331,7 +298,7 @@ fn quake_radar(
     notable: bool,
     now: DateTime<Utc>,
 ) {
-    let (cx, cy, radius) = (736, 441, 29);
+    let (cx, cy, radius) = (694, 314, 34);
     let Some(recent) = recent else {
         for step in 0..144 {
             if (step / 4) % 2 == 1 {
@@ -347,8 +314,8 @@ fn quake_radar(
 
     c.circle(cx, cy, radius, 1);
     let inner = radius / 2;
-    for step in 0..24 {
-        let a = TAU * step as f32 / 24.0;
+    for step in 0..28 {
+        let a = TAU * step as f32 / 28.0;
         let x = cx + (a.sin() * inner as f32).round() as i32;
         let y = cy - (a.cos() * inner as f32).round() as i32;
         c.ink(x, y);
@@ -365,7 +332,7 @@ fn quake_radar(
         );
         c.line(p0, p1, 1);
     }
-    c.centered("N", cx, cy - radius - 13, 11., false, 16);
+    c.centered("N", cx, cy - radius - 14, 11., false, 16);
     c.rect(cx - 3, cy, 7, 1);
     c.rect(cx, cy - 3, 1, 7);
 
@@ -432,56 +399,40 @@ fn quake_radar(
 }
 
 fn earthquakes(c: &mut Canvas, quakes: Option<&[Quake]>, now: DateTime<Utc>) {
+    let cx = 694;
     let summary = summarize_quakes(quakes, now);
     match &summary {
         QuakeSummary::Unavailable => {
-            c.text("EARTHQUAKES", 394, 408, 13., false, 290);
-            c.text("Quake feed unavailable", 394, 434, 18., false, 290);
             quake_radar(c, None, None, false, now);
+            c.centered("Quakes offline", cx, 362, 15., false, 156);
         }
         QuakeSummary::Quiet => {
-            c.text("EARTHQUAKES", 394, 408, 13., false, 290);
-            c.text("All quiet", 394, 427, 21., true, 290);
-            c.text("No M2.0+ within 100 km in 30d", 394, 455, 14., false, 290);
             quake_radar(c, Some(&[]), None, false, now);
+            c.centered("Quakes quiet", cx, 355, 16., false, 156);
+            c.centered("No M2.0+ · 30d", cx, 375, 13., false, 156);
         }
         QuakeSummary::Active {
             recent,
             headline,
             mag_badge,
             notable,
-            detail,
+            meta,
         } => {
-            let eyebrow = if *notable {
-                "NOTABLE QUAKE · 24H"
-            } else {
-                "EARTHQUAKES · 100 KM"
-            };
-            c.text(eyebrow, 394, 408, 13., false, 290);
-            if *notable {
-                let badge_w = c.width(mag_badge, 20., true).ceil() as i32 + 12;
-                c.text(mag_badge, 400, 427, 20., true, badge_w);
-                c.invert_rect(394, 426, badge_w, 23);
-                c.text(
-                    short_place(&headline.place),
-                    394 + badge_w + 10,
-                    428,
-                    20.,
-                    false,
-                    298 - badge_w - 10,
-                );
-            } else {
-                c.text(
-                    &format!("{mag_badge}  ·  {}", short_place(&headline.place)),
-                    394,
-                    428,
-                    20.,
-                    false,
-                    298,
-                );
-            }
-            c.text(detail, 394, 455, 14., false, 298);
             quake_radar(c, Some(recent), Some(*headline), *notable, now);
+            let town = short_place(&headline.place);
+            if *notable {
+                let badge_w = c.width(mag_badge, 14., false).ceil() as i32 + 8;
+                let gap = 6;
+                let town_max = (158 - badge_w - gap).max(40);
+                let town_w = (c.width(town, 15., false).ceil() as i32).min(town_max);
+                let start_x = cx - (badge_w + gap + town_w) / 2;
+                c.text(mag_badge, start_x + 4, 357, 14., false, badge_w);
+                c.invert_rect(start_x, 356, badge_w, 17);
+                c.text(town, start_x + badge_w + gap, 356, 15., false, town_max);
+            } else {
+                c.centered(&format!("{mag_badge} · {town}"), cx, 356, 15., false, 158);
+            }
+            c.centered(meta, cx, 376, 13., false, 158);
         }
     }
 }
@@ -818,26 +769,6 @@ fn waterfront(c: &mut Canvas) {
     }
 }
 
-fn sunset_icon(c: &mut Canvas, x: i32, y: i32) {
-    // Half sun below a flat horizon.
-    for dx in -14..=14 {
-        let dy = (196. - (dx * dx) as f32).max(0.).sqrt().round() as i32;
-        c.rect(x + dx, y - dy, 2, 3);
-    }
-    c.rect(x - 23, y + 1, 48, 3);
-    c.rect(x - 15, y + 8, 31, 2);
-    for k in 0..=4 {
-        let a = std::f32::consts::PI * k as f32 / 4.;
-        let ray = |r: f32| {
-            (
-                x + (a.cos() * r).round() as i32,
-                y - (a.sin() * r).round() as i32,
-            )
-        };
-        c.line(ray(20.), ray(25.), 2);
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Condition {
     Clear,
@@ -1050,34 +981,31 @@ fn hourly_chart(c: &mut Canvas, w: &Weather, local: NaiveDateTime) {
 
 fn weather(c: &mut Canvas, w: Option<&Weather>, local: NaiveDateTime) {
     let Some(w) = w else {
-        c.text("Forecast unavailable", 26, 305, 32., true, 650);
+        c.text("Forecast unavailable", 26, 305, 32., true, 560);
         return;
     };
     let condition = Condition::from_code(w.code);
-    c.text(condition.label(), 26, 269, 23., true, 214);
-    condition_icon(c, 61, 322, condition, w.is_day);
-    c.text(&format!("{:.0} °C", w.temp), 98, 291, 50., true, 145);
+    c.text(condition.label(), 26, 267, 22., true, 214);
+    condition_icon(c, 61, 315, condition, w.is_day);
+    c.text(&format!("{:.0} °C", w.temp), 98, 286, 48., true, 145);
     c.text(
-        &format!("{:.0}–{:.0} °C   ·   {:.1} m/s", w.low, w.high, w.wind),
+        &format!("{:.0}–{:.0} °C  ·  {:.1} m/s", w.low, w.high, w.wind),
         26,
-        362,
-        19.,
+        352,
+        17.,
         false,
-        218,
+        214,
+    );
+    c.text(
+        &format!("Sunset {}", w.sunset.format("%-I:%M %p")),
+        26,
+        373,
+        15.,
+        false,
+        214,
     );
     c.rect(240, 260, 1, 119);
     hourly_chart(c, w, local);
-    c.rect(611, 278, 1, 101);
-    sunset_icon(c, 693, 321);
-    c.centered("Sunset", 693, 335, 20., false, 128);
-    c.centered(
-        &w.sunset.format("%-I:%M %p").to_string(),
-        693,
-        356,
-        27.,
-        true,
-        152,
-    );
 }
 
 fn draw_battery(c: &mut Canvas, volts: Option<f32>) {
@@ -1095,28 +1023,6 @@ fn draw_battery(c: &mut Canvas, volts: Option<f32>) {
     c.text(&caption, 718, 24, 19., false, 60);
 }
 
-fn draw_meters(c: &mut Canvas, schedule: Option<&Schedule>, day: NaiveDate, time: NaiveTime) {
-    c.rect(25, 405, 18, 2);
-    c.rect(25, 421, 18, 2);
-    c.rect(25, 405, 2, 18);
-    c.rect(41, 405, 2, 18);
-    c.centered("P", 34, 406, 14., false, 14);
-    c.text("EVENT METERS", 52, 408, 13., false, 200);
-    let lines = parking(schedule, day, time);
-    if lines.len() == 1 {
-        c.text(&lines[0], 26, 434, 18., false, 338);
-    } else {
-        for (i, line) in lines.iter().enumerate() {
-            let (y, size) = if line.starts_with("Next ") {
-                (454, 14.)
-            } else {
-                (428 + i as i32 * 23, 18.)
-            };
-            c.text(line, 26, y, size, false, 338);
-        }
-    }
-}
-
 /// Renders the dashboard as 1-bit rows, top row first, most significant bit leftmost, 1 = white.
 pub fn render(edition: &Edition, volts: Option<f32>) -> Vec<u8> {
     let now = edition.fetched;
@@ -1132,10 +1038,25 @@ pub fn render(edition: &Edition, volts: Option<f32>) -> Vec<u8> {
         six_hour_ledger(&mut c, &edition.calendar, now, local.naive_local());
     }
     weather(&mut c, forecast, local.naive_local());
-    c.rect(24, 395, 752, 1);
-    draw_meters(&mut c, edition.schedule.as_ref(), day, local.time());
-    c.rect(376, 406, 1, 63);
+    c.rect(611, 278, 1, 101);
     earthquakes(&mut c, edition.quakes.as_deref(), now);
+    c.rect(24, 395, 752, 1);
+    let p = parking(edition.schedule.as_ref(), day, local.time());
+    c.rect(25, 425, 24, 2);
+    c.rect(25, 445, 24, 2);
+    c.rect(25, 425, 2, 22);
+    c.rect(47, 425, 2, 22);
+    c.centered("P", 37, 422, 23., true, 20);
+    c.text("Event meters", 61, 423, 21., true, 145);
+    let parking_y = if p.len() == 1 { 423 } else { 413 };
+    for (i, line) in p.iter().enumerate() {
+        let size = if line.starts_with("Next   ") {
+            16.
+        } else {
+            21.
+        };
+        c.text(line, 200, parking_y + i as i32 * 24, size, false, 570);
+    }
     c.pixels
 }
 
@@ -1149,19 +1070,18 @@ mod tests {
         let body = r#"<time datetime="2026-12-30T08:00:00Z"></time><table><tr><th>Special Event Rate Hours</th></tr><tr><td>January 1</td><td>Chase</td><td>Noon to 10 P.M.</td></tr></table>"#;
         let s = parse_schedule(body).unwrap();
         let day = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
-        for (h, want) in [
-            (11, "Chase Center 12:00 PM–10:00 PM"),
-            (12, "Chase Center until 10:00 PM"),
-            (22, "Event rates ended for today"),
-        ] {
+        for (h, want) in [(11, "Later today"), (12, "Active now"), (22, "Ended")] {
             assert_eq!(
-                parking(Some(&s), day, NaiveTime::from_hms_opt(h, 0, 0).unwrap())[0],
+                parking(Some(&s), day, NaiveTime::from_hms_opt(h, 0, 0).unwrap())[0]
+                    .split("   ·   ")
+                    .last()
+                    .unwrap(),
                 want
             );
         }
         assert_eq!(
             parking(Some(&s), day.succ_opt().unwrap(), NaiveTime::MIN)[0],
-            "Meter schedule unavailable"
+            "Schedule unavailable"
         );
     }
 
@@ -1198,7 +1118,9 @@ mod tests {
             day,
             NaiveTime::from_hms_opt(18, 0, 0).unwrap(),
         );
-        assert_eq!(lines[0], "Chase Center until 10:00 PM");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("Oracle Park") && lines[0].ends_with("Ended"));
+        assert!(lines[1].contains("Chase Center") && lines[1].ends_with("Active now"));
     }
 
     #[test]
@@ -1266,7 +1188,7 @@ mod tests {
             mag_badge,
             notable,
             headline,
-            detail,
+            meta,
             recent,
         } = summarize_quakes(edition.quakes.as_deref(), edition.fetched)
         else {
@@ -1275,7 +1197,7 @@ mod tests {
         assert_eq!(mag_badge, "M 3.9");
         assert!(notable);
         assert_eq!(headline.place, "5 km E of Hayward");
-        assert_eq!(detail, "2h ago · 28 km E · Latest M 2.3 (35m ago)");
+        assert_eq!(meta, "2h ago · 28 km E");
         assert_eq!(recent.len(), 3);
     }
 
@@ -1315,7 +1237,7 @@ mod tests {
         let QuakeSummary::Active {
             mag_badge,
             notable,
-            detail,
+            meta,
             ..
         } = summarize_quakes(Some(&old), now)
         else {
@@ -1323,7 +1245,7 @@ mod tests {
         };
         assert_eq!(mag_badge, "M 2.3");
         assert!(!notable);
-        assert_eq!(detail, "31 Oct · 88 km SE · 1 in 30d");
+        assert_eq!(meta, "31 Oct · 88 km SE");
 
         let week = [
             Quake {
@@ -1344,7 +1266,7 @@ mod tests {
         let QuakeSummary::Active {
             mag_badge,
             notable,
-            detail,
+            meta,
             ..
         } = summarize_quakes(Some(&week), now)
         else {
@@ -1352,6 +1274,6 @@ mod tests {
         };
         assert_eq!(mag_badge, "M 2.4");
         assert!(!notable);
-        assert_eq!(detail, "3h ago · 17 km NE · 2 in 7d (peak 3.1)");
+        assert_eq!(meta, "3h ago · 17 km NE");
     }
 }
