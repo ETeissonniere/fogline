@@ -3,9 +3,13 @@ use chrono_tz::America::Los_Angeles;
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
+const DOGPATCH_LAT: f64 = 37.758;
+const DOGPATCH_LON: f64 = -122.388;
+
 pub const PARKING_URL: &str =
     "https://www.sfmta.com/notices/current-special-event-parking-regulations-schedule";
 pub const WEATHER_URL: &str = "https://api.open-meteo.com/v1/forecast?latitude=37.758&longitude=-122.388&timezone=America%2FLos_Angeles&current=temperature_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,sunset&temperature_unit=celsius&wind_speed_unit=ms&precipitation_unit=mm&forecast_days=1&hourly=temperature_2m,precipitation_probability&forecast_hours=12";
+pub const QUAKES_URL: &str = "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=37.758&longitude=-122.388&maxradiuskm=100&minmagnitude=2.0&eventtype=earthquake&orderby=time&limit=50";
 
 pub struct Event {
     pub day: NaiveDate,
@@ -217,11 +221,110 @@ fn parse_weather(body: &str, fetched: DateTime<Utc>) -> Result<Weather, String> 
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quake {
+    pub mag: f64,
+    pub place: String,
+    pub time: DateTime<Utc>,
+    pub distance_km: f64,
+    pub bearing_deg: f64,
+}
+
+fn clean_place(raw: Option<&str>) -> String {
+    let trimmed = raw
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stripped = trimmed
+        .strip_suffix(", CA")
+        .or_else(|| trimmed.strip_suffix(", California"))
+        .unwrap_or(&trimmed)
+        .trim();
+    if stripped.is_empty() {
+        "Bay Area".into()
+    } else {
+        stripped.to_owned()
+    }
+}
+
+fn distance_and_bearing_from_dogpatch(lat: f64, lon: f64) -> (f64, f64) {
+    let radius = 6371.0;
+    let lat1 = DOGPATCH_LAT.to_radians();
+    let lat2 = lat.to_radians();
+    let dlat = lat2 - lat1;
+    let dlon = (lon - DOGPATCH_LON).to_radians();
+    let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
+    let distance_km = 2.0 * radius * a.clamp(0.0, 1.0).sqrt().asin();
+    let y = dlon.sin() * lat2.cos();
+    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
+    let bearing_deg = y.atan2(x).to_degrees().rem_euclid(360.0);
+    (distance_km, bearing_deg)
+}
+
+pub(crate) fn parse_quakes(body: &str) -> Result<Vec<Quake>, String> {
+    #[derive(Deserialize)]
+    struct FeatureCollection {
+        #[serde(rename = "type")]
+        kind: String,
+        features: Vec<Feature>,
+    }
+    #[derive(Deserialize)]
+    struct Feature {
+        properties: Properties,
+        geometry: Option<Geometry>,
+    }
+    #[derive(Deserialize)]
+    struct Properties {
+        mag: Option<f64>,
+        place: Option<String>,
+        time: Option<i64>,
+    }
+    #[derive(Deserialize)]
+    struct Geometry {
+        coordinates: Vec<Option<f64>>,
+    }
+
+    let collection: FeatureCollection = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    if collection.kind != "FeatureCollection" {
+        return Err("unexpected USGS payload type".into());
+    }
+    let mut quakes: Vec<_> = collection
+        .features
+        .into_iter()
+        .filter_map(|feature| {
+            let mag = feature.properties.mag.filter(|m| m.is_finite())?;
+            let time = DateTime::from_timestamp_millis(feature.properties.time?)?;
+            let coords = feature.geometry?.coordinates;
+            let lon = coords
+                .first()
+                .copied()
+                .flatten()
+                .filter(|v| v.is_finite())?;
+            let lat = coords.get(1).copied().flatten().filter(|v| v.is_finite())?;
+            if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                return None;
+            }
+            let (distance_km, bearing_deg) = distance_and_bearing_from_dogpatch(lat, lon);
+            Some(Quake {
+                mag,
+                place: clean_place(feature.properties.place.as_deref()),
+                time,
+                distance_km,
+                bearing_deg,
+            })
+        })
+        .collect();
+    quakes.sort_by_key(|q| std::cmp::Reverse(q.time));
+    Ok(quakes)
+}
+
 pub struct Edition {
     pub calendar: crate::calendar::Agenda,
     pub fetched: DateTime<Utc>,
     pub schedule: Option<Schedule>,
     pub weather: Option<Weather>,
+    pub quakes: Option<Vec<Quake>>,
 }
 /// `fetch` returns the body of an HTTPS URL; `calendar` is `None` when no calendar is configured.
 pub fn refresh(
@@ -240,6 +343,7 @@ pub fn refresh(
             "Open-Meteo",
             fetch(WEATHER_URL).and_then(|s| parse_weather(&s, fetched)),
         ),
+        quakes: known("USGS", fetch(QUAKES_URL).and_then(|s| parse_quakes(&s))),
     }
 }
 
@@ -269,5 +373,55 @@ mod tests {
         let back: super::Weather =
             serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
         assert_eq!((back.fetched, back.hours.len()), (w.fetched, w.hours.len()));
+    }
+
+    #[test]
+    fn parse_quakes_sorts_newest_first_cleans_places_and_skips_incomplete_features() {
+        let body = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "properties": { "mag": 2.4, "place": "4 km ENE of Berkeley, CA", "time": 1794340800000 },
+                    "geometry": { "coordinates": [-122.273, 37.8715, 8.2] }
+                },
+                {
+                    "properties": { "mag": null, "place": "Preliminary, CA", "time": 1794345000000 },
+                    "geometry": { "coordinates": [-122.3, 37.8, 5.0] }
+                },
+                {
+                    "properties": { "mag": 3.8, "place": "San Francisco Bay area, California", "time": 1794344400000 },
+                    "geometry": { "coordinates": [-122.388, 37.758, 10.0] }
+                },
+                {
+                    "properties": { "mag": 2.1, "place": "   ", "time": 1794330000000 },
+                    "geometry": { "coordinates": [-122.4869, 37.6138, 6.0] }
+                },
+                {
+                    "properties": { "mag": 2.9, "place": "Bad coords, CA", "time": 1794346000000 },
+                    "geometry": { "coordinates": [-200.0, 95.0] }
+                }
+            ]
+        }"#;
+        let quakes = super::parse_quakes(body).unwrap();
+        assert_eq!(quakes.len(), 3);
+        assert_eq!(quakes[0].mag, 3.8);
+        assert_eq!(quakes[0].place, "San Francisco Bay area");
+        assert!(quakes[0].distance_km < 0.1);
+        assert_eq!(quakes[1].mag, 2.4);
+        assert_eq!(quakes[1].place, "4 km ENE of Berkeley");
+        assert!((quakes[1].distance_km - 16.2).abs() < 1.0);
+        assert!((quakes[1].bearing_deg - 38.6).abs() < 2.0);
+        assert_eq!(quakes[2].place, "Bay Area");
+    }
+
+    #[test]
+    fn empty_usgs_collection_and_invalid_payloads_are_distinct() {
+        assert!(
+            super::parse_quakes(r#"{"type":"FeatureCollection","features":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(super::parse_quakes(r#"{"type":"Feature","features":[]}"#).is_err());
+        assert!(super::parse_quakes("<html>503 Service Unavailable</html>").is_err());
     }
 }

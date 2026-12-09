@@ -10,7 +10,7 @@ natively on the ESP32 that drives it.
 ## Device firmware
 
 The display is a Seeed TRMNL 7.5" DIY kit (XIAO ESP32-S3 Plus). `firmware/`
-wakes every 15 minutes, fetches the calendar, Open-Meteo and SFMTA feeds over
+wakes every 15 minutes, fetches the calendar, Open-Meteo, SFMTA and USGS feeds over
 Wi-Fi, draws the dashboard, refreshes the panel and deep-sleeps. Seven updates
 in a row use a quick single-flash refresh; a full refresh that clears ghosting
 follows them, and follows any reset.

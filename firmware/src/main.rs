@@ -146,10 +146,10 @@ fn connect_wifi(
 /// slow TLS handshakes overlap.
 fn fetch_feeds() -> (
     Option<calendar::CalendarResult<String>>,
-    [(&'static str, Fetched); 2],
+    [(&'static str, Fetched); 3],
 ) {
     thread::scope(|scope| {
-        let workers = [feeds::PARKING_URL, feeds::WEATHER_URL].map(|url| {
+        let workers = [feeds::PARKING_URL, feeds::WEATHER_URL, feeds::QUAKES_URL].map(|url| {
             let worker = thread::Builder::new()
                 .stack_size(FETCH_STACK_BYTES)
                 .spawn_scoped(scope, move || fetch(url));
