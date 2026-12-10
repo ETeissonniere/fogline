@@ -5,7 +5,6 @@ use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
 };
 use chrono_tz::America::Los_Angeles;
-use std::f32::consts::TAU;
 
 const WIDTH: usize = 800;
 const HEIGHT: usize = 480;
@@ -172,13 +171,13 @@ fn parking(schedule: Option<&Schedule>, day: NaiveDate, time: NaiveTime) -> Vec<
         .take(2)
         .map(|e| {
             let status = if time < e.start {
-                "Later today"
+                e.window()
             } else if time < e.end {
-                "Active now"
+                format!("until {}", e.end.format("%-I:%M %p"))
             } else {
-                "Ended"
+                format!("ended {}", e.end.format("%-I:%M %p"))
             };
-            format!("{}   ·   {}   ·   {status}", e.venue, e.window())
+            format!("{}   ·   {status}", e.venue)
         })
         .collect();
     let empty_today = lines.is_empty();
@@ -208,12 +207,6 @@ fn short_place(place: &str) -> &str {
         .map_or(place, |(_, town)| town.trim())
 }
 
-fn compass_dir(bearing_deg: f64) -> &'static str {
-    const DIRS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-    let idx = ((bearing_deg.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8;
-    DIRS[idx]
-}
-
 fn quake_age(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let elapsed = now - time;
     if elapsed < Duration::minutes(1) {
@@ -227,10 +220,8 @@ fn quake_age(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
     let local_time = time.with_timezone(&Los_Angeles);
     let days = (now.with_timezone(&Los_Angeles).date_naive() - local_time.date_naive()).num_days();
-    if days <= 1 {
-        "Yesterday".into()
-    } else if days < 7 {
-        format!("{days}d ago")
+    if days < 7 {
+        format!("{}d ago", days.max(1))
     } else {
         local_time.format("%-d %b").to_string()
     }
@@ -250,7 +241,7 @@ enum QuakeSummary<'a> {
         headline: &'a Quake,
         mag_badge: String,
         notable: bool,
-        meta: String,
+        age: String,
     },
 }
 
@@ -276,163 +267,269 @@ fn summarize_quakes<'a>(quakes: Option<&'a [Quake]>, now: DateTime<Utc>) -> Quak
         Some(q) => (q, true),
         None => (latest, false),
     };
-    let meta = format!(
-        "{} · {:.0} km {}",
-        quake_age(headline.time, now),
-        headline.distance_km,
-        compass_dir(headline.bearing_deg),
-    );
     QuakeSummary::Active {
         recent,
         headline,
         mag_badge: format!("M {:.1}", headline.mag),
         notable,
-        meta,
+        age: quake_age(headline.time, now),
     }
 }
 
-fn quake_radar(
-    c: &mut Canvas,
-    recent: Option<&[&Quake]>,
-    headline: Option<&Quake>,
-    notable: bool,
-    now: DateTime<Utc>,
-) {
-    let (cx, cy, radius) = (694, 314, 34);
+const BAY_MARIN_COAST: &[(f64, f64)] = &[
+    (38.00, -122.82),
+    (37.90, -122.70),
+    (37.90, -122.64),
+    (37.86, -122.58),
+    (37.815, -122.53),
+    (37.827, -122.478),
+];
+const BAY_OCEAN_COAST: &[(f64, f64)] = &[
+    (37.810, -122.477),
+    (37.787, -122.51),
+    (37.75, -122.51),
+    (37.71, -122.50),
+    (37.61, -122.50),
+    (37.54, -122.52),
+    (37.46, -122.45),
+    (37.35, -122.40),
+];
+const BAY_INNER_SHORE: &[(f64, f64)] = &[
+    (37.810, -122.477),
+    (37.808, -122.42),
+    (37.805, -122.40),
+    (37.788, -122.388),
+    (37.758, -122.380),
+    (37.725, -122.365),
+    (37.71, -122.38),
+    (37.685, -122.39),
+    (37.665, -122.375),
+    (37.62, -122.365),
+    (37.59, -122.32),
+    (37.57, -122.25),
+    (37.51, -122.21),
+    (37.46, -122.11),
+    (37.44, -121.98),
+    (37.50, -122.06),
+    (37.62, -122.15),
+    (37.695, -122.19),
+    (37.71, -122.23),
+    (37.75, -122.25),
+    (37.785, -122.33),
+    (37.81, -122.33),
+    (37.84, -122.30),
+    (37.865, -122.315),
+    (37.89, -122.32),
+    (37.905, -122.385),
+    (37.965, -122.43),
+    (38.01, -122.365),
+    (38.02, -122.29),
+    (38.06, -122.23),
+    (38.04, -122.13),
+];
+const BAY_NORTH_SHORE: &[(f64, f64)] = &[
+    (38.05, -122.13),
+    (38.07, -122.26),
+    (38.13, -122.40),
+    (38.11, -122.50),
+    (38.05, -122.50),
+    (37.985, -122.445),
+    (37.94, -122.48),
+    (37.87, -122.44),
+    (37.855, -122.48),
+    (37.827, -122.478),
+];
+
+fn bay_map(c: &mut Canvas, recent: Option<&[&Quake]>, headline: Option<&Quake>, notable: bool) {
+    const CX: i32 = 694;
+    const CY: i32 = 332;
+    const LEFT: i32 = 620;
+    const TOP: i32 = 268;
+    const RIGHT: i32 = 770;
+    const BOTTOM: i32 = 396;
+    const HOME_LAT: f64 = 37.758;
+    const HOME_LON: f64 = -122.388;
+
     let Some(recent) = recent else {
-        for step in 0..144 {
-            if (step / 4) % 2 == 1 {
-                continue;
-            }
-            let a = TAU * step as f32 / 144.0;
-            let x = cx + (a.sin() * radius as f32).round() as i32;
-            let y = cy - (a.cos() * radius as f32).round() as i32;
-            c.ink(x, y);
-        }
+        c.rect(CX - 12, (TOP + BOTTOM) / 2, 24, 2);
         return;
     };
 
-    c.circle(cx, cy, radius, 1);
-    let inner = radius / 2;
-    for step in 0..28 {
-        let a = TAU * step as f32 / 28.0;
-        let x = cx + (a.sin() * inner as f32).round() as i32;
-        let y = cy - (a.cos() * inner as f32).round() as i32;
-        c.ink(x, y);
-    }
-    for dir in 0..4 {
-        let a = TAU * dir as f32 / 4.0;
-        let p0 = (
-            cx + (a.sin() * radius as f32).round() as i32,
-            cy - (a.cos() * radius as f32).round() as i32,
-        );
-        let p1 = (
-            cx + (a.sin() * (radius + 3) as f32).round() as i32,
-            cy - (a.cos() * (radius + 3) as f32).round() as i32,
-        );
-        c.line(p0, p1, 1);
-    }
-    c.centered("N", cx, cy - radius - 14, 11., false, 16);
-    c.rect(cx - 3, cy, 7, 1);
-    c.rect(cx, cy - 3, 1, 7);
-
-    let plot = |q: &Quake| {
-        let dist = (q.distance_km / 100.0).clamp(0.0, 1.0).sqrt() * (radius - 2) as f64;
-        let rad = q.bearing_deg.to_radians();
-        (
-            cx + (rad.sin() * dist).round() as i32,
-            cy - (rad.cos() * dist).round() as i32,
-        )
+    let quake_km = |q: &Quake| {
+        let a = q.bearing_deg.to_radians();
+        (q.distance_km * a.sin(), q.distance_km * a.cos())
     };
-    let mag_radius = |mag: f64| {
-        if mag >= 4.0 {
-            4
-        } else if mag >= 3.0 {
-            3
+    let ring_count = |q: &Quake| -> i32 {
+        if notable {
+            [2.0, 2.8, 3.5, 4.5, 5.5]
+                .into_iter()
+                .filter(|&t| q.mag >= t)
+                .count() as i32
         } else {
-            2
+            1
         }
     };
-    let clipped_ring = |canvas: &mut Canvas, px: i32, py: i32, r: i32| {
-        let limit = (radius - 1).pow(2);
+    let scale = match headline {
+        Some(h) => {
+            let (e, n) = quake_km(h);
+            let outer_r = 10.0 + 8.0 * (ring_count(h) - 1).max(0) as f64;
+            let max_x = ((RIGHT - CX) as f64 - outer_r - 2.0).max(20.0);
+            let max_y = ((CY - TOP) as f64 - outer_r - 2.0).max(20.0);
+            1.5_f64
+                .min(max_x / e.abs().max(1.0))
+                .min(max_y / n.abs().max(1.0))
+                .max(0.55)
+        }
+        None => 1.5,
+    };
+
+    let inbox = |x: i32, y: i32| (LEFT..=RIGHT).contains(&x) && (TOP..=BOTTOM).contains(&y);
+    let to_px = |east_km: f64, north_km: f64| -> (f64, f64) {
+        (CX as f64 + east_km * scale, CY as f64 - north_km * scale)
+    };
+    let draw_clipped_line = |canvas: &mut Canvas, a: (f64, f64), b: (f64, f64)| {
+        let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1.0).ceil() as i32;
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            let x = (a.0 + (b.0 - a.0) * t).round() as i32;
+            let y = (a.1 + (b.1 - a.1) * t).round() as i32;
+            if inbox(x, y) {
+                canvas.ink(x, y);
+            }
+        }
+    };
+    let draw_disc = |canvas: &mut Canvas, x: i32, y: i32, r: i32, black: bool| {
         for dy in -r..=r {
             for dx in -r..=r {
-                let d2 = dx * dx + dy * dy;
-                if d2 <= r * r && d2 >= (r - 1).max(0).pow(2) {
-                    let (x, y) = (px + dx, py + dy);
-                    if (x - cx).pow(2) + (y - cy).pow(2) <= limit {
-                        canvas.ink(x, y);
+                if dx * dx + dy * dy <= r * r + 1 && inbox(x + dx, y + dy) {
+                    if black {
+                        canvas.ink(x + dx, y + dy);
+                    } else {
+                        canvas.erase(x + dx, y + dy);
                     }
                 }
             }
         }
     };
 
+    for poly in [
+        BAY_MARIN_COAST,
+        BAY_OCEAN_COAST,
+        BAY_INNER_SHORE,
+        BAY_NORTH_SHORE,
+    ] {
+        for pair in poly.windows(2) {
+            let a = to_px(
+                (pair[0].1 - HOME_LON) * 88.0,
+                (pair[0].0 - HOME_LAT) * 111.0,
+            );
+            let b = to_px(
+                (pair[1].1 - HOME_LON) * 88.0,
+                (pair[1].0 - HOME_LAT) * 111.0,
+            );
+            draw_clipped_line(c, a, b);
+        }
+    }
+
     for &q in recent {
         if headline.is_some_and(|h| std::ptr::eq(h, q)) {
             continue;
         }
-        let (px, py) = plot(q);
-        let r = mag_radius(q.mag);
-        if now - q.time <= Duration::days(7) {
-            c.circle(px, py, r, r);
-        } else {
-            c.circle(px, py, r + 1, 1);
+        let (e, n) = quake_km(q);
+        let (px, py) = to_px(e, n);
+        let (x, y) = (px.round() as i32, py.round() as i32);
+        if inbox(x, y) {
+            draw_disc(c, x, y, 3, false);
+            draw_disc(c, x, y, 2, true);
         }
     }
+
     if let Some(h) = headline {
-        let (px, py) = plot(h);
-        let r = mag_radius(h.mag);
-        for dy in -(r + 1)..=(r + 1) {
-            for dx in -(r + 1)..=(r + 1) {
-                if dx * dx + dy * dy <= (r + 1).pow(2) {
-                    c.erase(px + dx, py + dy);
+        let (e, n) = quake_km(h);
+        let (px, py) = to_px(e, n);
+        let x = (px.round() as i32).clamp(LEFT + 4, RIGHT - 4);
+        let y = (py.round() as i32).clamp(TOP + 4, BOTTOM - 4);
+        let rings = ring_count(h);
+        let thickness = if notable { 2.0 } else { 1.0 };
+        for k in 0..rings {
+            let r = (10 + 8 * k) as f64;
+            let bound = r as i32 + 3;
+            for dy in -bound..=bound {
+                for dx in -bound..=bound {
+                    let d = ((dx * dx + dy * dy) as f64).sqrt();
+                    if inbox(x + dx, y + dy) && d >= r - thickness - 2.0 && d <= r + 2.0 {
+                        c.erase(x + dx, y + dy);
+                    }
+                }
+            }
+            for dy in -bound..=bound {
+                for dx in -bound..=bound {
+                    let d = ((dx * dx + dy * dy) as f64).sqrt();
+                    if inbox(x + dx, y + dy) && d > r - thickness && d <= r {
+                        c.ink(x + dx, y + dy);
+                    }
                 }
             }
         }
-        c.circle(px, py, r, r);
-        clipped_ring(c, px, py, r + 3);
-        if notable {
-            clipped_ring(c, px, py, r + 7);
+        draw_disc(c, x, y, 6, false);
+        draw_disc(c, x, y, if notable { 4 } else { 3 }, true);
+    }
+
+    for dy in -8..=7 {
+        for dx in -7..=7 {
+            c.erase(CX + dx, CY + dy);
+        }
+    }
+    for k in 0..6 {
+        c.rect(CX - k, CY - 6 + k, 2 * k + 1, 1);
+    }
+    c.rect(CX - 4, CY, 9, 5);
+    for dy in 2..5 {
+        for dx in -1..=0 {
+            c.erase(CX + dx, CY + dy);
         }
     }
 }
 
 fn earthquakes(c: &mut Canvas, quakes: Option<&[Quake]>, now: DateTime<Utc>) {
-    let cx = 694;
+    let x0 = 626;
+    let cap_y = 404;
     let summary = summarize_quakes(quakes, now);
     match &summary {
         QuakeSummary::Unavailable => {
-            quake_radar(c, None, None, false, now);
-            c.centered("Quakes offline", cx, 362, 15., false, 156);
+            bay_map(c, None, None, false);
+            c.text("Quakes offline", x0, cap_y + 38, 17., false, 148);
         }
         QuakeSummary::Quiet => {
-            quake_radar(c, Some(&[]), None, false, now);
-            c.centered("Quakes quiet", cx, 355, 16., false, 156);
-            c.centered("No M2.0+ · 30d", cx, 375, 13., false, 156);
+            bay_map(c, Some(&[]), None, false);
+            c.text("Quiet", x0, cap_y, 30., true, 148);
+            c.text("No M2+ · 30 days", x0, cap_y + 38, 17., false, 148);
         }
         QuakeSummary::Active {
             recent,
             headline,
             mag_badge,
             notable,
-            meta,
+            age,
         } => {
-            quake_radar(c, Some(recent), Some(*headline), *notable, now);
-            let town = short_place(&headline.place);
+            bay_map(c, Some(recent), Some(*headline), *notable);
+            let mag_w = c.width(mag_badge, 30., true).ceil() as i32;
             if *notable {
-                let badge_w = c.width(mag_badge, 14., false).ceil() as i32 + 8;
-                let gap = 6;
-                let town_max = (158 - badge_w - gap).max(40);
-                let town_w = (c.width(town, 15., false).ceil() as i32).min(town_max);
-                let start_x = cx - (badge_w + gap + town_w) / 2;
-                c.text(mag_badge, start_x + 4, 357, 14., false, badge_w);
-                c.invert_rect(start_x, 356, badge_w, 17);
-                c.text(town, start_x + badge_w + gap, 356, 15., false, town_max);
+                c.text(mag_badge, x0, cap_y, 30., true, mag_w + 1);
+                c.invert_rect(x0 - 6, cap_y + 3, mag_w + 12, 29);
             } else {
-                c.centered(&format!("{mag_badge} · {town}"), cx, 356, 15., false, 158);
+                c.text(mag_badge, x0, cap_y, 30., true, mag_w + 1);
             }
-            c.centered(meta, cx, 376, 13., false, 158);
+            let age_w = c.width(age, 16., false).ceil() as i32;
+            c.text(age, 774 - age_w, cap_y + 12, 16., false, age_w + 1);
+            c.text(
+                short_place(&headline.place),
+                x0,
+                cap_y + 38,
+                17.,
+                false,
+                148,
+            );
         }
     }
 }
@@ -898,6 +995,32 @@ fn condition_icon(c: &mut Canvas, x: i32, y: i32, condition: Condition, is_day: 
     }
 }
 
+fn draw_sunset_glyph(c: &mut Canvas, sunset: NaiveTime) {
+    let label = sunset.format("%-I:%M %p").to_string();
+    let w = c.width(&label, 17., false).ceil() as i32;
+    let x = 600 - w;
+    c.text(&label, x, 270, 17., false, w + 1);
+    let gx = x - 20;
+    c.rect(gx - 9, 285, 19, 1);
+    for dy in -6..=0 {
+        for dx in -6..=6 {
+            let d = dx * dx + dy * dy;
+            if d > 16 && d <= 36 {
+                c.ink(gx + dx, 283 + dy);
+            }
+        }
+    }
+    for deg in [-60.0_f32, -30.0, 0.0, 30.0, 60.0] {
+        let a = deg.to_radians();
+        for r in [8.0_f32, 9.0, 10.0] {
+            c.ink(
+                gx + (a.sin() * r).round() as i32,
+                283 - (a.cos() * r).round() as i32,
+            );
+        }
+    }
+}
+
 fn hourly_chart(c: &mut Canvas, w: &Weather, local: NaiveDateTime) {
     let first = hourly_start(local);
     let points: Vec<_> = (0..6)
@@ -906,12 +1029,16 @@ fn hourly_chart(c: &mut Canvas, w: &Weather, local: NaiveDateTime) {
             (time, w.hours.iter().find(|h| h.time == time))
         })
         .collect();
+    let show_sunset = local.time() < w.sunset;
+    let header_max = if show_sunset { 235 } else { 340 };
+    if show_sunset {
+        draw_sunset_glyph(c, w.sunset);
+    }
     if points
         .iter()
         .all(|(_, hour)| hour.is_some_and(|h| h.rain == 0.))
     {
-        c.text("Temperature", 260, 269, 22., true, 153);
-        c.text("Dry for 6 hours", 432, 271, 17., false, 175);
+        c.text("Dry for 6 hours", 260, 270, 17., false, header_max);
         let hours = points.iter().filter_map(|(_, h)| *h);
         let low = hours.clone().map(|h| h.temp).fold(f64::INFINITY, f64::min);
         let high = hours
@@ -933,14 +1060,13 @@ fn hourly_chart(c: &mut Canvas, w: &Weather, local: NaiveDateTime) {
         }
         return;
     }
-    c.text("Rain chance", 260, 269, 22., true, 137);
     c.text(
-        &format!("Today {:.0}% · {:.1} mm", w.rain, w.mm),
-        432,
-        271,
+        &format!("Rain {:.0}%  ·  {:.1} mm", w.rain, w.mm),
+        260,
+        270,
         17.,
         false,
-        175,
+        header_max,
     );
     let peak = points
         .iter()
@@ -985,24 +1111,16 @@ fn weather(c: &mut Canvas, w: Option<&Weather>, local: NaiveDateTime) {
         return;
     };
     let condition = Condition::from_code(w.code);
-    c.text(condition.label(), 26, 267, 22., true, 214);
-    condition_icon(c, 61, 315, condition, w.is_day);
-    c.text(&format!("{:.0} °C", w.temp), 98, 286, 48., true, 145);
+    c.text(condition.label(), 26, 269, 23., true, 214);
+    condition_icon(c, 61, 322, condition, w.is_day);
+    c.text(&format!("{:.0} °C", w.temp), 98, 291, 50., true, 145);
     c.text(
-        &format!("{:.0}–{:.0} °C  ·  {:.1} m/s", w.low, w.high, w.wind),
+        &format!("{:.0}–{:.0} °C   ·   {:.1} m/s", w.low, w.high, w.wind),
         26,
-        352,
-        17.,
+        362,
+        19.,
         false,
-        214,
-    );
-    c.text(
-        &format!("Sunset {}", w.sunset.format("%-I:%M %p")),
-        26,
-        373,
-        15.,
-        false,
-        214,
+        218,
     );
     c.rect(240, 260, 1, 119);
     hourly_chart(c, w, local);
@@ -1038,16 +1156,15 @@ pub fn render(edition: &Edition, volts: Option<f32>) -> Vec<u8> {
         six_hour_ledger(&mut c, &edition.calendar, now, local.naive_local());
     }
     weather(&mut c, forecast, local.naive_local());
-    c.rect(611, 278, 1, 101);
+    c.rect(24, 395, 588, 1);
+    c.rect(611, 262, 1, 196);
     earthquakes(&mut c, edition.quakes.as_deref(), now);
-    c.rect(24, 395, 752, 1);
     let p = parking(edition.schedule.as_ref(), day, local.time());
     c.rect(25, 425, 24, 2);
     c.rect(25, 445, 24, 2);
     c.rect(25, 425, 2, 22);
     c.rect(47, 425, 2, 22);
     c.centered("P", 37, 422, 23., true, 20);
-    c.text("Event meters", 61, 423, 21., true, 145);
     let parking_y = if p.len() == 1 { 423 } else { 413 };
     for (i, line) in p.iter().enumerate() {
         let size = if line.starts_with("Next   ") {
@@ -1055,7 +1172,7 @@ pub fn render(edition: &Edition, volts: Option<f32>) -> Vec<u8> {
         } else {
             21.
         };
-        c.text(line, 200, parking_y + i as i32 * 24, size, false, 570);
+        c.text(line, 64, parking_y + i as i32 * 24, size, false, 535);
     }
     c.pixels
 }
@@ -1070,7 +1187,11 @@ mod tests {
         let body = r#"<time datetime="2026-12-30T08:00:00Z"></time><table><tr><th>Special Event Rate Hours</th></tr><tr><td>January 1</td><td>Chase</td><td>Noon to 10 P.M.</td></tr></table>"#;
         let s = parse_schedule(body).unwrap();
         let day = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
-        for (h, want) in [(11, "Later today"), (12, "Active now"), (22, "Ended")] {
+        for (h, want) in [
+            (11, "12:00 PM–10:00 PM"),
+            (12, "until 10:00 PM"),
+            (22, "ended 10:00 PM"),
+        ] {
             assert_eq!(
                 parking(Some(&s), day, NaiveTime::from_hms_opt(h, 0, 0).unwrap())[0]
                     .split("   ·   ")
@@ -1119,8 +1240,8 @@ mod tests {
             NaiveTime::from_hms_opt(18, 0, 0).unwrap(),
         );
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].contains("Oracle Park") && lines[0].ends_with("Ended"));
-        assert!(lines[1].contains("Chase Center") && lines[1].ends_with("Active now"));
+        assert!(lines[0].contains("Oracle Park") && lines[0].ends_with("ended 6:00 PM"));
+        assert!(lines[1].contains("Chase Center") && lines[1].ends_with("until 10:00 PM"));
     }
 
     #[test]
@@ -1188,7 +1309,7 @@ mod tests {
             mag_badge,
             notable,
             headline,
-            meta,
+            age,
             recent,
         } = summarize_quakes(edition.quakes.as_deref(), edition.fetched)
         else {
@@ -1197,7 +1318,7 @@ mod tests {
         assert_eq!(mag_badge, "M 3.9");
         assert!(notable);
         assert_eq!(headline.place, "5 km E of Hayward");
-        assert_eq!(meta, "2h ago · 28 km E");
+        assert_eq!(age, "2h ago");
         assert_eq!(recent.len(), 3);
     }
 
@@ -1237,7 +1358,7 @@ mod tests {
         let QuakeSummary::Active {
             mag_badge,
             notable,
-            meta,
+            age,
             ..
         } = summarize_quakes(Some(&old), now)
         else {
@@ -1245,7 +1366,7 @@ mod tests {
         };
         assert_eq!(mag_badge, "M 2.3");
         assert!(!notable);
-        assert_eq!(meta, "31 Oct · 88 km SE");
+        assert_eq!(age, "31 Oct");
 
         let week = [
             Quake {
@@ -1266,7 +1387,7 @@ mod tests {
         let QuakeSummary::Active {
             mag_badge,
             notable,
-            meta,
+            age,
             ..
         } = summarize_quakes(Some(&week), now)
         else {
@@ -1274,6 +1395,6 @@ mod tests {
         };
         assert_eq!(mag_badge, "M 2.4");
         assert!(!notable);
-        assert_eq!(meta, "3h ago · 17 km NE");
+        assert_eq!(age, "3h ago");
     }
 }
