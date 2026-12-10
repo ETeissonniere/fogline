@@ -142,19 +142,23 @@ fn connect_wifi(
     Ok(wifi)
 }
 
-/// Downloads the calendar on this task and the other feeds on their own threads, so the
+/// Downloads the calendar on this task and the other feeds on worker threads, so the
 /// slow TLS handshakes overlap.
+// lwIP's DNS_TABLE_SIZE is 4, so weather and quakes share a worker to stay within
+// four concurrent lookups alongside SNTP, parking, and the calendar.
 fn fetch_feeds() -> (
     Option<calendar::CalendarResult<String>>,
     [(&'static str, Fetched); 3],
 ) {
     thread::scope(|scope| {
-        let workers = [feeds::PARKING_URL, feeds::WEATHER_URL, feeds::QUAKES_URL].map(|url| {
-            let worker = thread::Builder::new()
-                .stack_size(FETCH_STACK_BYTES)
-                .spawn_scoped(scope, move || fetch(url));
-            (url, worker)
-        });
+        let parking = thread::Builder::new()
+            .stack_size(FETCH_STACK_BYTES)
+            .spawn_scoped(scope, || fetch(feeds::PARKING_URL));
+        let weather_and_quakes = thread::Builder::new()
+            .stack_size(FETCH_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                (fetch(feeds::WEATHER_URL), fetch(feeds::QUAKES_URL))
+            });
         let calendar = ICS.map(|source| {
             let url = calendar::subscription_url(source).ok_or("invalid subscription URL")?;
             fetch(&url).map_err(|e| {
@@ -162,16 +166,29 @@ fn fetch_feeds() -> (
                 "subscription fetch failed"
             })
         });
-        let bodies = workers.map(|(url, worker)| {
-            let body = match worker {
-                Ok(worker) => worker
-                    .join()
-                    .unwrap_or_else(|_| Err("fetch panicked".into())),
-                Err(e) => Err(format!("fetch thread: {e}")),
-            };
-            (url, body)
-        });
-        (calendar, bodies)
+        let parking = match parking {
+            Ok(worker) => worker
+                .join()
+                .unwrap_or_else(|_| Err("fetch panicked".into())),
+            Err(e) => Err(format!("fetch thread: {e}")),
+        };
+        let (weather, quakes) = match weather_and_quakes {
+            Ok(worker) => worker
+                .join()
+                .unwrap_or_else(|_| (Err("fetch panicked".into()), Err("fetch panicked".into()))),
+            Err(e) => (
+                Err(format!("fetch thread: {e}")),
+                Err(format!("fetch thread: {e}")),
+            ),
+        };
+        (
+            calendar,
+            [
+                (feeds::PARKING_URL, parking),
+                (feeds::WEATHER_URL, weather),
+                (feeds::QUAKES_URL, quakes),
+            ],
+        )
     })
 }
 
