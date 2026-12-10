@@ -5,9 +5,9 @@ pub mod feeds;
 /// A fictional busy household day: overlapping plans, both event venues and rain.
 #[cfg(test)]
 fn busy_day() -> feeds::Edition {
-    use chrono::DateTime;
+    use chrono::{DateTime, Duration};
     use chrono_tz::America::Los_Angeles;
-    use feeds::{Edition, Event, Hour, Schedule, Weather};
+    use feeds::{Edition, Event, Hour, Quake, Schedule, Weather};
 
     let now = DateTime::parse_from_rfc3339("2026-11-10T16:15:00-08:00")
         .unwrap()
@@ -69,5 +69,28 @@ fn busy_day() -> feeds::Edition {
             })
             .collect(),
         }),
+        quakes: Some(vec![
+            Quake {
+                mag: 2.3,
+                place: "4 km E of Hayward".into(),
+                time: now - Duration::minutes(35),
+                distance_km: 27.0,
+                bearing_deg: 112.0,
+            },
+            Quake {
+                mag: 3.9,
+                place: "5 km E of Hayward".into(),
+                time: now - Duration::hours(2),
+                distance_km: 28.0,
+                bearing_deg: 110.0,
+            },
+            Quake {
+                mag: 2.6,
+                place: "3 km N of Piedmont".into(),
+                time: now - Duration::days(3),
+                distance_km: 15.0,
+                bearing_deg: 46.0,
+            },
+        ]),
     }
 }
